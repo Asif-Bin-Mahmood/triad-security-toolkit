@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import os
 
+import glob
+
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.panel import Panel
+from rich.prompt import Prompt, Confirm
 
 import db
 import scope
@@ -143,45 +147,160 @@ def stego_cmd(path: str,
     _finish(con, sid, cfg)
 
 
-@app.command()
-def menu(config: str = typer.Option(None, "--config")):
-    """Interactive menu (the default run mode)."""
+# ---- interactive menu (the friendly, no-typing-commands interface) ----
+
+DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+
+
+def _banner() -> None:
+    console.print(Panel.fit(
+        "[bold cyan]Integrated Security Assessment Toolkit[/bold cyan]\n"
+        "[dim]Authorised lab use only — scans are gated by the allow-list[/dim]",
+        border_style="cyan"))
+
+
+def _pause() -> None:
+    console.input("\n[dim]Press Enter to return to the menu...[/dim]")
+
+
+def _choose_target(cfg: dict) -> str | None:
+    """Let the user pick a target from the allow-list, or type one."""
+    allowed = cfg.get("allowed_targets", []) or []
+    table = Table(title="Choose a target", show_header=True)
+    table.add_column("#", justify="right")
+    table.add_column("Target")
+    table.add_column("Note")
+    nmap_only = set(cfg.get("nmap_only_targets", []) or [])
+    for i, t in enumerate(allowed, 1):
+        table.add_row(str(i), t, "nmap only" if t in nmap_only else "")
+    table.add_row("c", "[dim]type another target[/dim]", "")
+    table.add_row("0", "[dim]back[/dim]", "")
+    console.print(table)
+    choice = Prompt.ask("Pick a target").strip().lower()
+    if choice in ("0", ""):
+        return None
+    if choice == "c":
+        return Prompt.ask("Enter target (must be in the allow-list)").strip()
+    if choice.isdigit() and 1 <= int(choice) <= len(allowed):
+        return allowed[int(choice) - 1]
+    console.print("[yellow]Not a valid choice.[/yellow]")
+    return None
+
+
+def _ai_key_note(cfg: dict) -> None:
+    provider = (cfg.get("llm", {}) or {}).get("provider", "groq")
+    key = "GROQ_API_KEY" if provider == "groq" else "GEMINI_API_KEY"
+    if not os.environ.get(key):
+        console.print(f"[yellow]Note:[/yellow] {key} is not set — the report "
+                      f"will use the built-in rule-based summary (no AI).")
+
+
+def _do_recon(cfg: dict, con) -> None:
+    target = _choose_target(cfg)
+    if not target:
+        return
+    confirm = lambda t: Confirm.ask(
+        f"Confirm you OWN or are AUTHORISED to actively scan [bold]{t}[/bold]")
+    try:
+        scope.check_scope(target, cfg, con, "recon", confirm_fn=confirm)
+    except scope.ScopeError as e:
+        console.print(f"[red]{e}[/red]")
+        return
+    _ai_key_note(cfg)
+    nmap_only = target in (cfg.get("nmap_only_targets", []) or [])
+    sid = db.new_session(con, target, "recon")
+    with console.status(f"[cyan]Scanning {target}... "
+                        f"(nmap{'' if nmap_only else ' + ffuf + nuclei'})[/cyan]"):
+        recon.run_all(target, cfg, con, sid, nmap_only=nmap_only)
+    _finish(con, sid, cfg)
+
+
+def _do_credential(cfg: dict, con) -> None:
+    hf = Prompt.ask("Path to the hash file").strip()
+    if not hf:
+        return
+    sid = db.new_session(con, os.path.basename(hf), "credential")
+    with console.status("[cyan]Identifying and cracking...[/cyan]"):
+        credential.run_all(hf, cfg, con, sid)
+    _finish(con, sid, cfg)
+
+
+def _do_stego(cfg: dict, con) -> None:
+    p = Prompt.ask("Path to the image/audio file").strip()
+    if not p:
+        return
+    pw = Prompt.ask("steghide password (leave blank to try a wordlist)",
+                    default="", show_default=False).strip() or None
+    sid = db.new_session(con, os.path.basename(p), "stego")
+    with console.status("[cyan]Inspecting file...[/cyan]"):
+        stego.run_all(p, cfg, con, sid, password=pw)
+    _finish(con, sid, cfg)
+
+
+def _list_reports() -> None:
+    files = sorted(glob.glob(os.path.join(DATA_DIR, "report_session_*.html")))
+    if not files:
+        console.print("[dim]No reports yet — run a scan first.[/dim]")
+        return
+    table = Table(title="Saved reports")
+    table.add_column("File")
+    for f in files:
+        table.add_row(f)
+    console.print(table)
+    console.print("[dim]Open an HTML file in a browser to view it.[/dim]")
+
+
+def _menu_loop(config: str | None = None) -> None:
     cfg = scope.load_config(config)
     con = db.connect()
     db.init_db(con)
-    console.print("[bold]Integrated Security Assessment Toolkit[/bold]")
-    console.print("1) Recon   2) Credential   3) Stego   4) Doctor   0) Quit")
-    choice = input("Choose: ").strip()
-
-    if choice == "4":
-        doctor()
-        return
-    if choice in ("0", "", "q"):
-        return
-
-    if choice == "1":
-        target = input("Target (domain or IP): ").strip()
-        try:
-            scope.check_scope(target, cfg, con, "recon")
-        except scope.ScopeError as e:
-            console.print(f"[red]{e}[/red]")
+    while True:
+        console.print()
+        _banner()
+        table = Table(show_header=False, box=None, pad_edge=False)
+        table.add_column(justify="right", style="bold cyan")
+        table.add_column()
+        table.add_row("1", "Reconnaissance  — scan a lab host (nmap/ffuf/nuclei)")
+        table.add_row("2", "Credential recovery — identify & crack a hash file")
+        table.add_row("3", "Steganography — inspect an image/audio file")
+        table.add_row("4", "Check tools & API keys")
+        table.add_row("5", "View saved reports")
+        table.add_row("0", "Quit")
+        console.print(table)
+        choice = Prompt.ask("Select an option",
+                            choices=["1", "2", "3", "4", "5", "0"],
+                            default="0")
+        if choice == "0":
+            console.print("[dim]Goodbye.[/dim]")
             return
-        nmap_only = target in (cfg.get("nmap_only_targets", []) or [])
-        sid = db.new_session(con, target, "recon")
-        recon.run_all(target, cfg, con, sid, nmap_only=nmap_only)
-        _finish(con, sid, cfg)
-    elif choice == "2":
-        hf = input("Path to hash file: ").strip()
-        sid = db.new_session(con, os.path.basename(hf), "credential")
-        credential.run_all(hf, cfg, con, sid)
-        _finish(con, sid, cfg)
-    elif choice == "3":
-        p = input("Path to image/audio file: ").strip()
-        sid = db.new_session(con, os.path.basename(p), "stego")
-        stego.run_all(p, cfg, con, sid)
-        _finish(con, sid, cfg)
-    else:
-        console.print("[yellow]Unknown choice.[/yellow]")
+        try:
+            if choice == "1":
+                _do_recon(cfg, con)
+            elif choice == "2":
+                _do_credential(cfg, con)
+            elif choice == "3":
+                _do_stego(cfg, con)
+            elif choice == "4":
+                doctor()
+            elif choice == "5":
+                _list_reports()
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Cancelled.[/yellow]")
+        _pause()
+
+
+@app.command()
+def menu(config: str = typer.Option(None, "--config")):
+    """Launch the interactive menu (also the default when no command given)."""
+    _menu_loop(config)
+
+
+@app.callback(invoke_without_command=True)
+def _default(ctx: typer.Context,
+             config: str = typer.Option(None, "--config")):
+    """With no sub-command, open the friendly interactive menu."""
+    if ctx.invoked_subcommand is None:
+        _menu_loop(config)
 
 
 if __name__ == "__main__":

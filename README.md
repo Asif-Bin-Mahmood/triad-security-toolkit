@@ -52,14 +52,49 @@ Put a **current free** model name in `config.yaml` (the free lists
 change). With no key set, the report still builds using a deterministic
 rule-based summary.
 
-## Use
+## Use — the menu (no commands to memorise)
+
+Just launch:
 
 ```bash
-python main.py doctor                      # what's installed
-python main.py menu                         # interactive menu
-python main.py recon 192.168.56.101         # scope-gated active scan
-python main.py credential hashes.txt        # local hash file only
-python main.py stego suspicious.png         # local file only
+./run.sh
+```
+
+This opens the interactive menu. You pick a module by number, choose a
+target from the allow-list (no typing IPs), confirm authorisation, and the
+toolkit runs it and writes the report. The launcher sets up the tool PATH
+and loads your API key if you've saved one.
+
+```
+1  Reconnaissance       - scan a lab host (nmap / ffuf / nuclei)
+2  Credential recovery  - identify & crack a hash file
+3  Steganography        - inspect an image / audio file
+4  Check tools & API keys
+5  View saved reports
+0  Quit
+```
+
+Running `python main.py` with no arguments opens the same menu.
+
+### AI report key (optional)
+
+To enable the AI summary, save your key once:
+
+```bash
+mkdir -p ~/.config && echo 'export GROQ_API_KEY=your_key' > ~/.config/sectoolkit.env
+```
+
+`run.sh` loads it automatically (the file is outside the repo, never
+committed). Put a current **free** model name in `config.yaml`. Without a
+key, the toolkit still produces a full report using a rule-based summary.
+
+### Power-user sub-commands (for scripting / testing)
+
+```bash
+python main.py doctor                    # what's installed
+python main.py recon 192.168.56.6        # scope-gated active scan
+python main.py credential hashes.txt     # local hash file only
+python main.py stego suspicious.png      # local file only
 ```
 
 `recon` asks you to confirm authorisation; pass `--yes` only in a lab/CI
