@@ -8,3 +8,4 @@ google-genai
 # dev/test only
 pytest
 markdown
+pyfiglet

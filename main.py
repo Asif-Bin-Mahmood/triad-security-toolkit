@@ -12,12 +12,18 @@ from __future__ import annotations
 import os
 
 import glob
+import sys
+import time
 
 import typer
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
 from rich.prompt import Prompt, Confirm
+from rich.text import Text
+
+APP_NAME = "TRIAD"
+APP_TAGLINE = "Security Assessment Toolkit"
 
 import db
 import scope
@@ -152,11 +158,46 @@ def stego_cmd(path: str,
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
 
-def _banner() -> None:
-    console.print(Panel.fit(
-        "[bold cyan]Integrated Security Assessment Toolkit[/bold cyan]\n"
-        "[dim]Authorised lab use only — scans are gated by the allow-list[/dim]",
-        border_style="cyan"))
+# A cyan->blue->magenta gradient cycled across the banner's lines.
+_GRADIENT = ["bright_cyan", "cyan", "bright_blue", "blue",
+             "magenta", "bright_magenta"]
+
+
+def _figlet(name: str) -> list[str]:
+    """Return the ASCII-art lines for name, or a simple fallback."""
+    try:
+        import pyfiglet
+        art = pyfiglet.figlet_format(name, font="ansi_shadow")
+        return [ln for ln in art.rstrip("\n").splitlines()]
+    except Exception:
+        return [f"=== {name} ==="]
+
+
+def _animated_banner() -> None:
+    """Eye-catching launch banner: the name in ASCII art, revealed line by
+    line with a colour gradient. Animates only on a real terminal so piped
+    runs and tests stay instant."""
+    lines = _figlet(APP_NAME)
+    animate = sys.stdout.isatty()
+    console.print()
+    for i, ln in enumerate(lines):
+        color = _GRADIENT[i % len(_GRADIENT)]
+        console.print(Text(ln, style=f"bold {color}"))
+        if animate:
+            time.sleep(0.05)
+    # tagline with a subtle typed-in reveal
+    tag = f"  {APP_TAGLINE}"
+    if animate:
+        t = Text()
+        for ch in tag:
+            t.append(ch, style="dim")
+            console.print(t, end="\r")
+            time.sleep(0.01)
+        console.print()
+    else:
+        console.print(Text(tag, style="dim"))
+    console.print("[dim]  authorised lab use only · scans gated by the allow-list[/dim]")
+    console.rule(style="bright_blue")
 
 
 def _pause() -> None:
@@ -254,9 +295,12 @@ def _menu_loop(config: str | None = None) -> None:
     cfg = scope.load_config(config)
     con = db.connect()
     db.init_db(con)
+    _animated_banner()  # the big banner appears once, at launch
+    first = True
     while True:
-        console.print()
-        _banner()
+        if not first:
+            console.rule(f"[bright_blue]{APP_NAME}[/bright_blue]", style="bright_blue")
+        first = False
         table = Table(show_header=False, box=None, pad_edge=False)
         table.add_column(justify="right", style="bold cyan")
         table.add_column()
