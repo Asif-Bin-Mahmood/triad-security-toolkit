@@ -32,6 +32,7 @@ from modules import recon, credential, stego
 
 APP_NAME = "TRIAD"
 APP_TAGLINE = "Security Assessment Toolkit"
+APP_TEAM = "Durbol Shikari"
 APP_VERSION = "1.0.0"
 
 # Rich colour per severity, for the terminal findings table.
@@ -177,6 +178,8 @@ def _animated_banner() -> None:
         console.print()
     else:
         console.print(Text(tag, style="dim"))
+    console.print(f"[bright_magenta]  by {APP_TEAM}[/bright_magenta]  "
+                  f"[dim]v{APP_VERSION}[/dim]")
     console.rule(style="bright_blue")
 
 
@@ -346,14 +349,14 @@ def _about() -> None:
     for i, ln in enumerate(_figlet(APP_NAME)):
         console.print(Text(ln, style=f"bold {_GRADIENT[i % len(_GRADIENT)]}"))
     console.print(f"[bold]{APP_TAGLINE}[/bold]  v{APP_VERSION}")
+    console.print(f"[bright_magenta]by {APP_TEAM}[/bright_magenta]")
     console.print(
         "\nThree modules, orchestrating standard open-source tools:\n"
         "  • [cyan]Reconnaissance[/cyan]  — nmap, ffuf, nuclei, subfinder, httpx\n"
         "  • [cyan]Credential recovery[/cyan] — name-that-hash, hashcat, John\n"
         "  • [cyan]Steganography[/cyan]   — exiftool, binwalk, zsteg, steghide/stegseek\n"
         "\nResults are stored in SQLite and written up as JSON/Markdown/HTML\n"
-        "with an AI-assisted (or rule-based) summary.\n"
-        "\n[dim]For authorised testing on systems you own or have permission to test.[/dim]")
+        "with an AI-assisted (or rule-based) summary.")
 
 
 def _list_reports() -> None:

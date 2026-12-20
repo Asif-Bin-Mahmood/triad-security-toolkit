@@ -1,5 +1,7 @@
 # TRIAD — Security Assessment Toolkit
 
+*by Durbol Shikari*
+
 > **TRIAD** — three modules (reconnaissance, credential recovery,
 > steganography), a nod to the CIA triad. Launch it with `./run.sh`.
 
