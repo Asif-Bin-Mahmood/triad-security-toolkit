@@ -213,3 +213,14 @@ def test_compact_prompt_stays_small_for_big_scans():
     prompt = report._findings_to_prompt(findings, "192.168.56.6")
     assert len(prompt) <= 9200  # bounded regardless of finding count
     assert "Severity breakdown" in prompt
+
+
+def test_history_and_counts(con):
+    s1 = db.new_session(con, "192.168.56.6", "recon:nmap")
+    db.add_finding(con, s1, "nmap", "192.168.56.6", "80", "open: http", "info", "")
+    db.add_finding(con, s1, "nuclei", "192.168.56.6", "", "RCE", "high", "")
+    sessions = db.list_sessions(con)
+    assert sessions[0]["id"] == s1
+    assert sessions[0]["findings"] == 2
+    counts = db.severity_counts(con, s1)
+    assert counts.get("high") == 1 and counts.get("info") == 1

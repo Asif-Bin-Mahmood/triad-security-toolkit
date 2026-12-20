@@ -72,8 +72,15 @@ This opens the interactive menu:
 4  Full assessment     (all recon tools on a host)
 5  Tools status
 6  Saved reports
+7  Scan history
+8  About
 0  Quit
 ```
+
+Findings print with colour-coded severities and a counts summary; every
+run is appended to an audit log (`data/triad.log`); scan history lives in
+the database (menu 7, or `python main.py history`); and
+`python main.py --version` / `about` identify the tool.
 
 Each module lets you run **a single tool** (just nmap, just ffuf, just
 exiftool, …) **or a full run**, then choose how you want the results:

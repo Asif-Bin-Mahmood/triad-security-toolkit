@@ -26,11 +26,18 @@ from rich.text import Text
 import db
 import scope
 import report
+import tlog
 from runner import tool_available
 from modules import recon, credential, stego
 
 APP_NAME = "TRIAD"
 APP_TAGLINE = "Security Assessment Toolkit"
+APP_VERSION = "1.0.0"
+
+# Rich colour per severity, for the terminal findings table.
+_SEV_STYLE = {"critical": "bold white on red", "high": "red",
+              "medium": "yellow", "low": "cyan", "info": "dim"}
+_SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 app = typer.Typer(add_completion=False, help=f"{APP_NAME} - {APP_TAGLINE}")
 console = Console()
@@ -61,31 +68,75 @@ def _tool_found(name: str) -> bool:
     return tool_available(name)
 
 
+def _severity_summary(con, sid: int) -> str:
+    counts = db.severity_counts(con, sid)
+    total = sum(counts.values())
+    parts = []
+    for s in ("critical", "high", "medium", "low", "info"):
+        if counts.get(s):
+            parts.append(f"[{_SEV_STYLE.get(s,'')}] {s}: {counts[s]} [/]")
+    return f"{total} finding(s)" + ("  —  " + "  ".join(parts) if parts else "")
+
+
 def _print_findings(con, sid: int) -> None:
     rows = db.get_findings(con, sid)
     table = Table(title=f"Findings ({len(rows)})")
     for col in ("Severity", "Tool", "Host", "Port", "Finding"):
         table.add_column(col)
-    order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
-    for f in sorted(rows, key=lambda r: order.get((r.get("severity") or "info"), 5)):
-        table.add_row(f.get("severity", ""), f.get("tool", ""),
+    for f in sorted(rows, key=lambda r: _SEV_RANK.get((r.get("severity") or "info"), 5)):
+        sev = f.get("severity", "") or "info"
+        table.add_row(f"[{_SEV_STYLE.get(sev,'')}]{sev}[/]", f.get("tool", ""),
                       f.get("host", ""), str(f.get("port", "")),
                       f.get("name", ""))
     console.print(table)
+    console.print(_severity_summary(con, sid))
 
 
-def _emit(con, sid: int, cfg: dict, mode: str) -> None:
+def _open_file(path: str) -> None:
+    """Best-effort open a file in the desktop default app."""
+    import shutil
+    import subprocess
+    opener = shutil.which("xdg-open") or shutil.which("open")
+    if not opener:
+        console.print("[dim]No file opener found; open it manually.[/dim]")
+        return
+    try:
+        subprocess.Popen([opener, path],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        console.print(f"[green]Opening[/green] {path}")
+    except Exception as e:
+        console.print(f"[yellow]Could not open it:[/yellow] {e}")
+
+
+def _emit(con, sid: int, cfg: dict, mode: str, interactive: bool = False) -> None:
     """Deliver results in the chosen mode: terminal | report | both."""
+    sess = db.get_session(con, sid) or {}
+    counts = db.severity_counts(con, sid)
     if mode in ("terminal", "both"):
         _print_findings(con, sid)
+    html_path = None
     if mode in ("report", "both"):
         paths = report.build(con, sid, cfg)
+        html_path = paths["html"]
         console.print(f"\n[green]Report saved[/green] "
                       f"(summary: {paths['summary_source']}):")
         for k in ("json", "markdown", "html"):
             console.print(f"  {k:9} {paths[k]}")
     if mode == "terminal":
         console.print("[dim]Terminal-only — no files written.[/dim]")
+    tlog.log(f"{sess.get('module','?')} target={sess.get('target','?')} "
+             f"output={mode} findings={sum(counts.values())} "
+             f"({', '.join(f'{k}:{v}' for k, v in counts.items())})")
+    if interactive and html_path and Confirm_ask("Open the HTML report now?"):
+        _open_file(html_path)
+
+
+def Confirm_ask(msg: str) -> bool:
+    from rich.prompt import Confirm
+    try:
+        return Confirm.ask(msg, default=False)
+    except Exception:
+        return False
 
 
 def _resolve_output(cfg: dict, override: str | None = None) -> str:
@@ -211,7 +262,7 @@ def _menu_recon(cfg, con) -> None:
             recon.run_all(target, cfg, con, sid)
         else:
             recon.run_single(sel, target, cfg, con, sid)
-    _emit(con, sid, cfg, mode)
+    _emit(con, sid, cfg, mode, interactive=True)
 
 
 def _menu_credential(cfg, con) -> None:
@@ -228,11 +279,14 @@ def _menu_credential(cfg, con) -> None:
     hf = Prompt.ask("Path to the hash file").strip()
     if not hf:
         return
+    if not os.path.isfile(hf):
+        console.print(f"[red]File not found:[/red] {hf}")
+        return
     mode = _ask_output(cfg)
     sid = db.new_session(con, os.path.basename(hf), "credential")
     with console.status("[cyan]Working on hashes...[/cyan]"):
         credential.run_all(hf, cfg, con, sid, crack=(pick == "1"))
-    _emit(con, sid, cfg, mode)
+    _emit(con, sid, cfg, mode, interactive=True)
 
 
 def _menu_stego(cfg, con) -> None:
@@ -242,6 +296,9 @@ def _menu_stego(cfg, con) -> None:
         return
     path = Prompt.ask("Path to the image/audio file").strip()
     if not path:
+        return
+    if not os.path.isfile(path):
+        console.print(f"[red]File not found:[/red] {path}")
         return
     pw = None
     if sel in ("all", "steghide"):
@@ -254,7 +311,7 @@ def _menu_stego(cfg, con) -> None:
             stego.run_all(path, cfg, con, sid, password=pw)
         else:
             stego.run_single(sel, path, cfg, con, sid, password=pw)
-    _emit(con, sid, cfg, mode)
+    _emit(con, sid, cfg, mode, interactive=True)
 
 
 def _menu_full(cfg, con) -> None:
@@ -267,7 +324,36 @@ def _menu_full(cfg, con) -> None:
     with console.status(f"[cyan]Full assessment of {target} "
                         f"(nmap + ffuf + nuclei)...[/cyan]"):
         recon.run_all(target, cfg, con, sid)
-    _emit(con, sid, cfg, mode)
+    _emit(con, sid, cfg, mode, interactive=True)
+
+
+def _history(con) -> None:
+    sessions = db.list_sessions(con, limit=20)
+    if not sessions:
+        console.print("[dim]No scans yet.[/dim]")
+        return
+    table = Table(title="Scan history (most recent first)")
+    for col in ("#", "When", "Module", "Target", "Findings"):
+        table.add_column(col)
+    for s in sessions:
+        table.add_row(str(s["id"]), s.get("started", ""), s.get("module", ""),
+                      s.get("target", ""), str(s.get("findings", 0)))
+    console.print(table)
+
+
+def _about() -> None:
+    console.print()
+    for i, ln in enumerate(_figlet(APP_NAME)):
+        console.print(Text(ln, style=f"bold {_GRADIENT[i % len(_GRADIENT)]}"))
+    console.print(f"[bold]{APP_TAGLINE}[/bold]  v{APP_VERSION}")
+    console.print(
+        "\nThree modules, orchestrating standard open-source tools:\n"
+        "  • [cyan]Reconnaissance[/cyan]  — nmap, ffuf, nuclei, subfinder, httpx\n"
+        "  • [cyan]Credential recovery[/cyan] — name-that-hash, hashcat, John\n"
+        "  • [cyan]Steganography[/cyan]   — exiftool, binwalk, zsteg, steghide/stegseek\n"
+        "\nResults are stored in SQLite and written up as JSON/Markdown/HTML\n"
+        "with an AI-assisted (or rule-based) summary.\n"
+        "\n[dim]For authorised testing on systems you own or have permission to test.[/dim]")
 
 
 def _list_reports() -> None:
@@ -302,10 +388,13 @@ def _menu_loop(config: str | None = None) -> None:
         table.add_row("4", "Full assessment     (all recon tools on a host)")
         table.add_row("5", "Tools status")
         table.add_row("6", "Saved reports")
+        table.add_row("7", "Scan history")
+        table.add_row("8", "About")
         table.add_row("0", "Quit")
         console.print(table)
-        choice = Prompt.ask("Select", choices=["1", "2", "3", "4", "5", "6", "0"],
-                            default="0")
+        choice = Prompt.ask(
+            "Select", default="0",
+            choices=["1", "2", "3", "4", "5", "6", "7", "8", "0"])
         if choice == "0":
             console.print("[dim]Goodbye.[/dim]")
             return
@@ -322,6 +411,10 @@ def _menu_loop(config: str | None = None) -> None:
                 tools()
             elif choice == "6":
                 _list_reports()
+            elif choice == "7":
+                _history(con)
+            elif choice == "8":
+                _about()
         except KeyboardInterrupt:
             console.print("\n[yellow]Cancelled.[/yellow]")
         console.input("\n[dim]Press Enter to continue...[/dim]")
@@ -391,13 +484,38 @@ def stego_cmd(
 
 
 @app.command()
+def history():
+    """Show recent scans recorded in the database."""
+    con = db.connect()
+    db.init_db(con)
+    _history(con)
+
+
+@app.command()
+def about():
+    """Show version and what TRIAD does."""
+    _about()
+
+
+@app.command()
 def menu(config: str = typer.Option(None, "--config")):
     """Launch the interactive menu (also the default with no command)."""
     _menu_loop(config)
 
 
+def _version_cb(value: bool):
+    if value:
+        console.print(f"{APP_NAME} v{APP_VERSION}")
+        raise typer.Exit()
+
+
 @app.callback(invoke_without_command=True)
-def _default(ctx: typer.Context, config: str = typer.Option(None, "--config")):
+def _default(
+    ctx: typer.Context,
+    config: str = typer.Option(None, "--config"),
+    version: bool = typer.Option(False, "--version", callback=_version_cb,
+                                 is_eager=True, help="Show version and exit"),
+):
     """With no sub-command, open the interactive menu."""
     if ctx.invoked_subcommand is None:
         _menu_loop(config)

@@ -111,3 +111,23 @@ def get_session(con: sqlite3.Connection, session_id: int) -> dict | None:
         "SELECT * FROM sessions WHERE id=?", (session_id,)
     ).fetchone()
     return dict(row) if row else None
+
+
+def list_sessions(con: sqlite3.Connection, limit: int = 20) -> list[dict]:
+    """Recent sessions, newest first, each with its finding count."""
+    rows = con.execute(
+        """SELECT s.id, s.target, s.module, s.started,
+                  (SELECT COUNT(*) FROM findings f WHERE f.session_id = s.id)
+                  AS findings
+           FROM sessions s ORDER BY s.id DESC LIMIT ?""",
+        (limit,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def severity_counts(con: sqlite3.Connection, session_id: int) -> dict[str, int]:
+    rows = con.execute(
+        "SELECT severity, COUNT(*) AS n FROM findings "
+        "WHERE session_id=? GROUP BY severity", (session_id,)
+    ).fetchall()
+    return {r["severity"]: r["n"] for r in rows}
