@@ -41,7 +41,7 @@ pip install -r requirements.txt
 
 The external security tools (nmap, nuclei, hashcat, exiftool, ...) are
 installed separately — see the build manual, section 2. Run
-`python main.py doctor` to see which are present. Missing tools are
+`python main.py tools` to see which are present. Missing tools are
 skipped and recorded, never fatal.
 
 ### AI report key (optional)
@@ -63,21 +63,37 @@ Just launch:
 ./run.sh
 ```
 
-This opens the interactive menu. You pick a module by number, choose a
-target from the allow-list (no typing IPs), confirm authorisation, and the
-toolkit runs it and writes the report. The launcher sets up the tool PATH
-and loads your API key if you've saved one.
+This opens the interactive menu:
 
 ```
-1  Reconnaissance       - scan a lab host (nmap / ffuf / nuclei)
-2  Credential recovery  - identify & crack a hash file
-3  Steganography        - inspect an image / audio file
-4  Check tools & API keys
-5  View saved reports
+1  Reconnaissance      (nmap / ffuf / nuclei / …)
+2  Credential recovery (identify & crack hashes)
+3  Steganography       (inspect an image / audio file)
+4  Full assessment     (all recon tools on a host)
+5  Tools status
+6  Saved reports
 0  Quit
 ```
 
+Each module lets you run **a single tool** (just nmap, just ffuf, just
+exiftool, …) **or a full run**, then choose how you want the results:
+
+```
+Output: terminal | report | both
+```
+
+- **terminal** — just print the findings table, no files
+- **report**   — write the JSON + Markdown + HTML report
+- **both**     — do both (the default)
+
 Running `python main.py` with no arguments opens the same menu.
+
+### Targets and the optional allow-list
+
+By default TRIAD runs against any target you give it, like an ordinary
+scanner. If you want a hard guard rail (e.g. a shared lab), fill in
+`allowed_targets` in `config.yaml`; when it's non-empty, only those
+targets are accepted. Leave it empty for no restriction.
 
 ### AI report key (optional)
 
@@ -91,17 +107,20 @@ mkdir -p ~/.config && echo 'export GROQ_API_KEY=your_key' > ~/.config/sectoolkit
 committed). Put a current **free** model name in `config.yaml`. Without a
 key, the toolkit still produces a full report using a rule-based summary.
 
-### Power-user sub-commands (for scripting / testing)
+### Sub-commands (for scripting / CI)
 
 ```bash
-python main.py doctor                    # what's installed
-python main.py recon 192.168.56.6        # scope-gated active scan
-python main.py credential hashes.txt     # local hash file only
-python main.py stego suspicious.png      # local file only
+python main.py tools                                  # what's installed
+python main.py recon 192.168.56.6                     # full recon
+python main.py recon 192.168.56.6 --tool nmap         # just one tool
+python main.py recon 192.168.56.6 --output terminal   # no report files
+python main.py credential hashes.txt                  # identify + crack
+python main.py credential hashes.txt --no-crack       # identify only
+python main.py stego pic.png --tool exiftool          # just one tool
 ```
 
-`recon` asks you to confirm authorisation; pass `--yes` only in a lab/CI
-context where you have already confirmed it.
+`--tool` picks a single tool (default `all`); `--output` is
+`terminal | report | both` (default from `config.yaml`).
 
 ## Tests
 

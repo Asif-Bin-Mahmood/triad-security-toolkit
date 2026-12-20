@@ -200,6 +200,37 @@ def nuclei_scan(target, timeout, con, sid):
         add_finding(con, sid, "nuclei", host, "", name, sev, detail)
 
 
+# ---- single-tool dispatch ---------------------------------------------
+
+# Tools a user can run on their own, with a one-line description.
+RECON_TOOLS = {
+    "nmap":      "Port & service scan (works on an IP or a host)",
+    "ffuf":      "Web content discovery (http://<target>/FUZZ)",
+    "nuclei":    "Known-vulnerability templates",
+    "subfinder": "Passive subdomain enumeration (domains only)",
+    "httpx":     "Probe for live web hosts (domains only)",
+}
+
+
+def run_single(tool: str, target: str, cfg: dict, con, sid) -> bool:
+    """Run one recon tool by name. Returns True if it was dispatched."""
+    timeouts = cfg.get("timeouts_seconds", {}) or {}
+    default_t = timeouts.get("default", 300)
+    if tool == "nmap":
+        nmap_scan(target, timeouts.get("nmap", 600), con, sid)
+    elif tool == "ffuf":
+        ffuf_scan(target, cfg, timeouts.get("ffuf", 300), con, sid)
+    elif tool == "nuclei":
+        nuclei_scan(target, timeouts.get("nuclei", 900), con, sid)
+    elif tool == "subfinder":
+        subdomains(target, default_t, con, sid)
+    elif tool == "httpx":
+        web_probe(target, default_t, con, sid)
+    else:
+        return False
+    return True
+
+
 # ---- orchestration ----------------------------------------------------
 
 def run_all(target, cfg, con, sid, nmap_only: bool = False):

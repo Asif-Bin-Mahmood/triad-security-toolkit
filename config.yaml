@@ -1,21 +1,13 @@
-# Integrated Security Assessment Toolkit - configuration
-#
-# SAFETY CORE: only hosts listed under allowed_targets may be actively
-# scanned. Edit this list to match the IPs of YOUR OWN lab VMs
-# (see the build manual, section 1 - build the lab first).
+# TRIAD - configuration
 
-# Only these targets may be scanned actively. Everything else is refused.
-allowed_targets:
-  - 192.168.56.6        # Metasploitable 2   (user's lab VM)
-  - scanme.nmap.org     # light nmap only (Nmap project gives permission)
-
-# Hosts here may ONLY be touched by nmap. The fuzzer (ffuf) and nuclei
-# are refused against them, no matter what. scanme.nmap.org belongs here.
-nmap_only_targets:
-  - scanme.nmap.org
+# OPTIONAL allow-list. Leave it empty to run against any target you give
+# (like an ordinary scanner). If you fill it in, ONLY these targets are
+# accepted - a hard guard rail for shared/lab environments.
+allowed_targets: []
+  # - 192.168.56.6        # example: a lab VM
 
 # Per-tool time limits in seconds. A tool that runs longer is killed so
-# one slow scan never freezes the whole program.
+# one slow scan never freezes the program.
 timeouts_seconds:
   default: 300
   nmap: 600
@@ -23,20 +15,20 @@ timeouts_seconds:
   ffuf: 300
 
 # Wordlists. ffuf needs a content-discovery list; the crackers need a
-# password list. These are the usual Kali paths - change if yours differ.
+# password list. Change these to wherever yours live.
 wordlists:
   content: ~/.local/share/wordlists/common.txt
   passwords: ~/.local/share/wordlists/rockyou.txt
 
-# AI report settings.
+# Default output mode for a run: terminal | report | both
+output: both
+
+# AI report settings (optional). The report is generated with a free LLM
+# when a key is present, otherwise a built-in rule-based summary is used.
 #   provider: groq (main) or gemini (backup)
-#   model:    a model that is on the provider's FREE list on the day you
-#             run it. Read the provider's rate-limit/models page and put a
-#             current free model name here. The defaults below are common
-#             free choices but MUST be verified - they change over time.
-#   max_calls_per_session: hard cap so a bug can't spend your free quota.
+#   model: a model on the provider's free list (verify - they change)
 llm:
   provider: groq
-  groq_model: "openai/gpt-oss-120b"         # verified available on this key
-  gemini_model: "gemini-2.0-flash"          # VERIFY on Gemini's free list
+  groq_model: "openai/gpt-oss-120b"
+  gemini_model: "gemini-2.0-flash"
   max_calls_per_session: 1

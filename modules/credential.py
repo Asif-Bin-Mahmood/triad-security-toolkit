@@ -114,9 +114,11 @@ def crack_john(hash_file: str, fmt: str, wordlist: str,
 
 
 def run_all(hash_file: str, cfg: dict, con, sid,
-            hashcat_mode: str | None = None, john_format: str | None = None):
-    """Identify every hash in the file, then try to recover them.
+            hashcat_mode: str | None = None, john_format: str | None = None,
+            crack: bool = True):
+    """Identify every hash in the file, then (optionally) recover them.
 
+    crack=False stops after identification (fast, no cracking).
     If hashcat_mode / john_format are not given, they are taken from the
     top candidate that name-that-hash reports for the first hash.
     """
@@ -146,6 +148,9 @@ def run_all(hash_file: str, cfg: dict, con, sid,
             john_format = str(top["john"])
     hashcat_mode = hashcat_mode if hashcat_mode is not None else "0"
     john_format = john_format if john_format else "raw-md5"
+
+    if not crack:
+        return True
 
     if tool_available("hashcat"):
         crack_hashcat(hash_file, hashcat_mode, wl, t, con, sid)

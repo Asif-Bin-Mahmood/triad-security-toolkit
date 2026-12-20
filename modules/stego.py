@@ -117,6 +117,33 @@ def steghide_check(path, timeout, con, sid, password: str | None = None,
                 "info", "no password and no usable wordlist, or not installed")
 
 
+STEGO_TOOLS = {
+    "exiftool": "Read metadata (EXIF / GPS / author)",
+    "binwalk":  "Find & extract files embedded in the file",
+    "zsteg":    "Hidden data in PNG/BMP low bits",
+    "steghide": "Data hidden by steghide (JPEG/BMP/WAV/AU)",
+}
+
+
+def run_single(tool: str, path: str, cfg: dict, con, sid,
+               password: str | None = None) -> bool:
+    """Run one steganography check by name."""
+    timeouts = cfg.get("timeouts_seconds", {}) or {}
+    t = timeouts.get("default", 300)
+    wl = (cfg.get("wordlists", {}) or {}).get("passwords", "")
+    if tool == "exiftool":
+        exif(path, t, con, sid)
+    elif tool == "binwalk":
+        binwalk(path, t, con, sid)
+    elif tool == "zsteg":
+        zsteg(path, t, con, sid)
+    elif tool == "steghide":
+        steghide_check(path, t, con, sid, password=password, wordlist=wl)
+    else:
+        return False
+    return True
+
+
 def run_all(path: str, cfg: dict, con, sid,
             password: str | None = None):
     timeouts = cfg.get("timeouts_seconds", {}) or {}

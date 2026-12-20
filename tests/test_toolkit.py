@@ -30,50 +30,37 @@ def con(tmp_path):
 @pytest.fixture
 def cfg():
     return {
-        "allowed_targets": ["192.168.56.101", "scanme.nmap.org"],
-        "nmap_only_targets": ["scanme.nmap.org"],
+        "allowed_targets": [],  # empty = run against any target
         "timeouts_seconds": {"default": 5},
         "wordlists": {},
+        "output": "both",
         "llm": {"provider": "groq", "groq_model": "m",
                 "gemini_model": "m", "max_calls_per_session": 1},
     }
 
 
-# ---- scope gate -------------------------------------------------------
+# ---- optional allow-list ----------------------------------------------
 
-def test_scope_refuses_unlisted_target(con, cfg):
-    with pytest.raises(scope.ScopeError, match="not in the allow-list"):
-        scope.check_scope("10.0.0.1", cfg, con, "recon",
-                          confirm_fn=lambda t: True)
+def test_no_allowlist_allows_any_target(cfg):
+    ok, reason = scope.is_allowed("10.0.0.1", cfg)
+    assert ok is True and reason == ""
 
 
-def test_scope_allows_listed_target_and_logs(con, cfg):
-    ok = scope.check_scope("192.168.56.101", cfg, con, "recon",
-                           confirm_fn=lambda t: True)
+def test_allowlist_permits_listed_target():
+    cfg = {"allowed_targets": ["192.168.56.6"]}
+    ok, _ = scope.is_allowed("192.168.56.6", cfg)
     assert ok is True
-    rows = con.execute("SELECT * FROM authorizations").fetchall()
-    assert len(rows) == 1
-    assert rows[0]["target"] == "192.168.56.101"
-    assert rows[0]["confirmed_at"]  # timestamp recorded
 
 
-def test_scope_blocks_nuclei_on_nmap_only(con, cfg):
-    with pytest.raises(scope.ScopeError, match="nmap only"):
-        scope.check_scope("scanme.nmap.org", cfg, con, "nuclei",
-                          confirm_fn=lambda t: True)
+def test_allowlist_refuses_unlisted_target():
+    cfg = {"allowed_targets": ["192.168.56.6"]}
+    ok, reason = scope.is_allowed("8.8.8.8", cfg)
+    assert ok is False and "allow-list" in reason
 
 
-def test_scope_allows_recon_on_nmap_only(con, cfg):
-    # recon is allowed on an nmap-only host (it runs nmap only); the
-    # web tools are what get blocked there.
-    assert scope.check_scope("scanme.nmap.org", cfg, con, "recon",
-                             confirm_fn=lambda t: True) is True
-
-
-def test_scope_refuses_when_not_confirmed(con, cfg):
-    with pytest.raises(scope.ScopeError, match="not confirmed"):
-        scope.check_scope("192.168.56.101", cfg, con, "recon",
-                          confirm_fn=lambda t: False)
+def test_empty_target_refused(cfg):
+    ok, _ = scope.is_allowed("", cfg)
+    assert ok is False
 
 
 # ---- database ---------------------------------------------------------
