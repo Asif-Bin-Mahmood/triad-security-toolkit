@@ -9,3 +9,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 _extracted*/
+*.out
+*.steghide.out
+*.stegseek.out
