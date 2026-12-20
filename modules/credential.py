@@ -6,7 +6,7 @@ it. Two steps:
   2. Attempt recovery inside a time limit: hashcat (main), John (backup),
      using a test wordlist such as rockyou.txt.
 
-Honesty rule (manual section 9.2): only weak test passwords are expected
+Honesty note: only weak test passwords are expected
 to fall in a short time limit. The report says so plainly rather than
 pretending to crack strong hashes.
 """

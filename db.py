@@ -24,7 +24,7 @@ def connect(db_path: str = DB_PATH) -> sqlite3.Connection:
 
 
 def init_db(con: sqlite3.Connection) -> None:
-    """Create the three tables once. Safe to call every start-up."""
+    """Create the tables once. Safe to call every start-up."""
     con.executescript(
         """
         CREATE TABLE IF NOT EXISTS sessions(
@@ -32,12 +32,6 @@ def init_db(con: sqlite3.Connection) -> None:
             target   TEXT NOT NULL,
             module   TEXT,
             started  TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS authorizations(
-            id           INTEGER PRIMARY KEY,
-            target       TEXT NOT NULL,
-            module       TEXT NOT NULL,
-            confirmed_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS findings(
             id         INTEGER PRIMARY KEY,
@@ -57,16 +51,6 @@ def init_db(con: sqlite3.Connection) -> None:
 
 def _now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
-
-
-def log_authorization(con: sqlite3.Connection, target: str, module: str) -> int:
-    """Record that the user confirmed authorisation for target+module."""
-    cur = con.execute(
-        "INSERT INTO authorizations(target, module, confirmed_at) VALUES (?,?,?)",
-        (target, module, _now()),
-    )
-    con.commit()
-    return cur.lastrowid
 
 
 def new_session(con: sqlite3.Connection, target: str, module: str = "") -> int:

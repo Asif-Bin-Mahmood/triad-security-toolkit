@@ -1,7 +1,7 @@
 """modules/stego.py - Module 3: steganography inspection.
 
 Inspects one image or audio file the user supplies, running four checks
-in order (manual section 10):
+in order:
   1 exiftool  -> metadata (EXIF/GPS) as JSON
   2 binwalk   -> files hidden inside the file (extracts them)
   3 zsteg     -> hidden data in PNG/BMP low bits

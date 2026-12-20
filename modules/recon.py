@@ -1,6 +1,6 @@
 """modules/recon.py - Module 1: reconnaissance.
 
-Pipeline (manual section 8):
+Pipeline:
   1 subfinder  -> subdomains           (domain targets only)
   2 dnsx       -> resolve names to IPs (domain targets only)
   3 httpx      -> live web hosts        (domain targets only)

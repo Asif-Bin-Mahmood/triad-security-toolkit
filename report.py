@@ -224,7 +224,7 @@ def _clean_detail(text: str) -> str:
     """Make a detail string human-readable: drop raw JSON braces/quotes."""
     text = (text or "").strip()
     if text.startswith("{") or text.startswith("["):
-        # legacy JSON detail -> keep it short and unbraced
+        # older JSON-style detail -> keep it short and unbraced
         text = text.strip("{}[]").replace('"', "").replace(",", ", ")
     return text[:160]
 
