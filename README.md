@@ -1,4 +1,7 @@
-# Integrated Security Assessment Toolkit
+# TRIAD — Security Assessment Toolkit
+
+> **TRIAD** — three modules (reconnaissance, credential recovery,
+> steganography), a nod to the CIA triad. Launch it with `./run.sh`.
 
 A terminal toolkit that orchestrates well-known security tools against a
 **closed lab you own**, stores every result in one SQLite database, and
