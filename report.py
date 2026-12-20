@@ -32,15 +32,62 @@ _SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 # ---- the AI summary, with graceful fallback ---------------------------
 
-def _findings_to_prompt(findings: list[dict], target: str) -> str:
-    lines = [f"Target: {target}", f"Total findings: {len(findings)}", ""]
+def _findings_to_prompt(findings: list[dict], target: str,
+                        max_chars: int = 9000) -> str:
+    """Build a COMPACT prompt for the LLM.
+
+    Free LLM tiers cap tokens-per-minute (Groq's free tier is 8000 TPM),
+    so sending every finding of a big scan overflows the request. We send:
+    a severity breakdown, then deduplicated detail lines for the findings
+    that matter (critical->high->medium->low), skipping info-level noise
+    except as a count. The full raw findings still live in the report
+    files, so nothing is lost. Output is capped at max_chars.
+    """
+    by_sev: dict[str, int] = {}
     for f in findings:
-        lines.append(
-            f"- [{f.get('severity','info')}] {f.get('tool','')}: "
-            f"{f.get('name','')} "
-            f"(host={f.get('host','')} port={f.get('port','')}) "
-            f"{f.get('detail','')}"
-        )
+        s = (f.get("severity") or "info").lower()
+        by_sev[s] = by_sev.get(s, 0) + 1
+
+    header = [
+        f"Target: {target}",
+        f"Total findings: {len(findings)}",
+        "Severity breakdown: " + ", ".join(
+            f"{k}={by_sev[k]}" for k in sorted(by_sev, key=lambda x: _SEV_ORDER.get(x, 9))
+        ),
+        "",
+        "Notable findings (deduplicated, most severe first):",
+    ]
+
+    # Deduplicate by (severity, tool, name); keep a count and one detail.
+    seen: dict[tuple, dict] = {}
+    for f in findings:
+        sev = (f.get("severity") or "info").lower()
+        if sev == "info":
+            continue  # summarised in the breakdown only
+        key = (sev, f.get("tool", ""), f.get("name", ""))
+        if key not in seen:
+            seen[key] = {"sev": sev, "tool": f.get("tool", ""),
+                         "name": f.get("name", ""),
+                         "detail": (f.get("detail") or "")[:100], "count": 0}
+        seen[key]["count"] += 1
+
+    ordered = sorted(seen.values(),
+                     key=lambda d: _SEV_ORDER.get(d["sev"], 9))
+
+    lines = list(header)
+    for d in ordered:
+        suffix = f" (x{d['count']})" if d["count"] > 1 else ""
+        line = (f"- [{d['sev']}] {d['tool']}: {d['name']}{suffix}"
+                + (f" | {d['detail']}" if d["detail"] else ""))
+        # stop before we blow the budget
+        if sum(len(x) + 1 for x in lines) + len(line) > max_chars:
+            lines.append("- ... (remaining findings omitted from the prompt; "
+                         "see the full report)")
+            break
+        lines.append(line)
+
+    if not ordered:
+        lines.append("- (no findings above info severity)")
     return "\n".join(lines)
 
 
@@ -76,6 +123,7 @@ def _ai_groq(prompt: str, model: str) -> str:
         model=model,
         messages=[{"role": "system", "content": SYSTEM_PROMPT},
                   {"role": "user", "content": prompt}],
+        max_completion_tokens=2000,  # keep input+output within free TPM caps
     )
     return resp.choices[0].message.content
 

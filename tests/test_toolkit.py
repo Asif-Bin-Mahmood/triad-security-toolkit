@@ -213,3 +213,16 @@ def test_ai_summary_falls_back_cleanly(cfg, monkeypatch):
         "192.168.56.101", cfg)
     assert src == "rule-based"
     assert "Total findings: 1" in text
+
+
+def test_compact_prompt_stays_small_for_big_scans():
+    # A large scan must not produce an oversized LLM prompt (free TPM caps).
+    findings = []
+    for i in range(400):
+        sev = "info" if i % 2 else "high"
+        findings.append({"severity": sev, "tool": "nuclei",
+                         "name": f"finding {i}", "host": "h",
+                         "port": "", "detail": "x" * 200})
+    prompt = report._findings_to_prompt(findings, "192.168.56.6")
+    assert len(prompt) <= 9200  # bounded regardless of finding count
+    assert "Severity breakdown" in prompt
