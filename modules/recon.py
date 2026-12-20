@@ -3,20 +3,19 @@
 Pipeline (manual section 8):
   1 subfinder  -> subdomains           (domain targets only)
   2 dnsx       -> resolve names to IPs (domain targets only)
-  3 httpx      -> live web hosts       (domain targets only)
-  4 nmap       -> open ports/services  (always)
-  5 ffuf       -> content discovery    (web targets; blocked on nmap-only)
-  6 nuclei     -> known vulns          (web targets; blocked on nmap-only)
+  3 httpx      -> live web hosts        (domain targets only)
+  4 nmap       -> open ports/services   (always)
+  5 ffuf       -> content discovery     (only if a web service is found)
+  6 nuclei     -> known vulns           (always; covers many services)
 
-Steps 1-3 only make sense for a domain name. For a single lab IP, start at
-nmap. The ProjectDiscovery tools emit JSON lines (-j/-json/-oJ), which we
-parse with json.loads; nmap writes XML (-oX) which we parse with the
-stdlib. Missing tools are skipped and recorded, never fatal.
+The full assessment is service-aware: it classifies the target as an IP or
+a domain, skips the domain-only tools on a bare IP, and only runs the web
+content scanner (ffuf) when nmap actually finds an open web port. Tools
+that don't apply or aren't installed are reported as a short note to the
+user -- they are NOT written into the findings/report as noise.
 
-NOTE: ProjectDiscovery JSON field names vary a little between versions.
-We read several likely field names for each value so a version bump is
-less likely to silently drop data; run a tool once by hand and check its
-real field names if something looks empty.
+Steps return a human-readable note string (empty = ran cleanly). The
+orchestrator collects these notes so the interface can show them.
 """
 from __future__ import annotations
 
@@ -26,9 +25,13 @@ import os
 import xml.etree.ElementTree as ET
 
 from runner import run, tool_available
-from db import add_finding
+from db import add_finding, get_findings
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+
+# Ports/service names that indicate a web service worth running ffuf against.
+WEB_PORTS = {"80", "443", "8080", "8443", "8000", "8008", "8180",
+             "8888", "591", "3000", "5000", "8081", "9080"}
 
 
 def _is_ip(target: str) -> bool:
@@ -37,6 +40,11 @@ def _is_ip(target: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def target_type(target: str) -> str:
+    """Classify a target as 'ip' or 'domain'."""
+    return "ip" if _is_ip(target) else "domain"
 
 
 def _first(row: dict, *keys: str, default: str = "") -> str:
@@ -57,74 +65,101 @@ def _iter_jsonl(text: str):
             continue
 
 
-# ---- individual steps -------------------------------------------------
+# ---- applicability ----------------------------------------------------
 
-def subdomains(target, timeout, con, sid):
+# Which target types each tool makes sense on.
+TOOL_TARGETS = {
+    "nmap":      {"ip", "domain"},
+    "nuclei":    {"ip", "domain"},
+    "ffuf":      {"ip", "domain"},
+    "httpx":     {"ip", "domain"},
+    "subfinder": {"domain"},
+    "dnsx":      {"domain"},
+}
+
+
+def applicable(tool: str, target: str) -> tuple[bool, str]:
+    """Can this tool run on this target type? Returns (ok, reason-if-not)."""
+    types = TOOL_TARGETS.get(tool, {"ip", "domain"})
+    ttype = target_type(target)
+    if ttype in types:
+        return True, ""
+    if tool in ("subfinder", "dnsx"):
+        return False, (f"{tool} needs a domain name, not an IP address "
+                       f"({target}). Skipping it.")
+    return False, f"{tool} does not apply to a {ttype} target. Skipping it."
+
+
+# ---- individual steps (each returns a note string) --------------------
+
+def subdomains(target, timeout, con, sid) -> tuple[list, str]:
+    if not tool_available("subfinder"):
+        return [], "subfinder not installed — skipped."
     r = run(["subfinder", "-d", target, "-silent", "-oJ"], timeout)
     if not r.ok:
-        add_finding(con, sid, "subfinder", target, "", "subfinder skipped",
-                    "info", r.reason or r.stderr)
-        return []
+        return [], f"subfinder could not run ({r.reason or 'error'})."
     hosts = []
     for row in _iter_jsonl(r.stdout):
         host = _first(row, "host", "input")
         if host:
             hosts.append(host)
             add_finding(con, sid, "subfinder", host, "",
-                        "subdomain found", "info", json.dumps(row))
-    return hosts
+                        "subdomain found", "info", "")
+    return hosts, (f"subfinder: {len(hosts)} subdomain(s) found."
+                   if hosts else "subfinder: no subdomains found.")
 
 
-def resolve(hosts, timeout, con, sid):
+def resolve(hosts, timeout, con, sid) -> str:
     if not hosts:
-        return []
-    r = run(["dnsx", "-silent", "-a", "-resp", "-j"], timeout)  # stdin-driven
-    # dnsx reads hosts on stdin; our runner doesn't pipe stdin, so in
-    # practice this is driven by feeding a file. We record the attempt.
+        return ""
+    if not tool_available("dnsx"):
+        return "dnsx not installed — skipped."
+    r = run(["dnsx", "-silent", "-a", "-resp", "-j"], timeout)
     if not r.ok:
-        add_finding(con, sid, "dnsx", "", "", "dnsx skipped",
-                    "info", r.reason or r.stderr)
-        return []
-    ips = []
+        return f"dnsx could not run ({r.reason or 'error'})."
+    n = 0
     for row in _iter_jsonl(r.stdout):
         host = _first(row, "host", "name")
-        ip = _first(row, "a", "resp", "ip")
-        ips.append(ip)
-        add_finding(con, sid, "dnsx", host, "", "resolved", "info",
-                    json.dumps(row))
-    return ips
+        add_finding(con, sid, "dnsx", host, "", "resolved", "info", "")
+        n += 1
+    return f"dnsx: resolved {n} host(s)."
 
 
-def web_probe(target, timeout, con, sid):
+def web_probe(target, timeout, con, sid) -> str:
+    if not tool_available("httpx"):
+        return "httpx not installed — skipped."
     r = run(["httpx", "-silent", "-json", "-u", target], timeout)
     if not r.ok:
-        add_finding(con, sid, "httpx", target, "", "httpx skipped",
-                    "info", r.reason or r.stderr)
-        return
+        return f"httpx could not run ({r.reason or 'error'})."
+    n = 0
     for row in _iter_jsonl(r.stdout):
         url = _first(row, "url", "input", "host")
         status = _first(row, "status_code", "status-code")
         add_finding(con, sid, "httpx", url, "", f"live web host ({status})",
-                    "info", json.dumps(row))
+                    "info", "")
+        n += 1
+    return f"httpx: {n} live web host(s)." if n else "httpx: no live web host."
 
 
-def nmap_scan(target, timeout, con, sid):
+def nmap_scan(target, timeout, con, sid) -> str:
+    if not tool_available("nmap"):
+        return "nmap not installed — skipped."
     os.makedirs(DATA_DIR, exist_ok=True)
     safe = target.replace("/", "_").replace(":", "_")
     xml_path = os.path.join(DATA_DIR, f"nmap_{safe}.xml")
     r = run(["nmap", "-sV", "-oX", xml_path, target], timeout)
     if not r.ok and not os.path.exists(xml_path):
-        add_finding(con, sid, "nmap", target, "", "nmap skipped",
-                    "info", r.reason or r.stderr)
-        return
-    parse_nmap(xml_path, con, sid)
+        return f"nmap could not run ({r.reason or 'error'})."
+    n = parse_nmap(xml_path, con, sid)
+    return f"nmap: {n} open port(s)." if n else "nmap: no open ports found."
 
 
-def parse_nmap(xml_path, con, sid):
-    """Parse an nmap -oX XML file into findings. Reusable + testable."""
+def parse_nmap(xml_path, con, sid) -> int:
+    """Parse an nmap -oX XML file into findings. Returns the port count."""
     if not os.path.exists(xml_path):
-        return
+        return 0
     tree = ET.parse(xml_path)
+    count = 0
     for host in tree.getroot().findall("host"):
         addr_el = host.find("address")
         addr = addr_el.get("addr") if addr_el is not None else ""
@@ -140,49 +175,64 @@ def parse_nmap(xml_path, con, sid):
             detail = " ".join(x for x in (product, version) if x)
             add_finding(con, sid, "nmap", addr, num,
                         f"open port: {name}", "info", detail)
+            count += 1
+    return count
 
 
-def ffuf_scan(target, cfg, timeout, con, sid):
+def has_web_service(con, sid) -> bool:
+    """Did nmap find an open web port/service in this session?"""
+    for f in get_findings(con, sid):
+        if f.get("tool") != "nmap":
+            continue
+        if str(f.get("port", "")) in WEB_PORTS:
+            return True
+        blob = f"{f.get('name','')} {f.get('detail','')}".lower()
+        if "http" in blob:
+            return True
+    return False
+
+
+def ffuf_scan(target, cfg, timeout, con, sid) -> str:
+    if not tool_available("ffuf"):
+        return "ffuf not installed — skipped."
     wl = (cfg.get("wordlists", {}) or {}).get("content", "")
     if not wl or not os.path.exists(wl):
-        add_finding(con, sid, "ffuf", target, "", "ffuf skipped",
-                    "info", f"wordlist not found: {wl}")
-        return
+        return f"ffuf skipped — content wordlist not found ({wl})."
     os.makedirs(DATA_DIR, exist_ok=True)
     out = os.path.join(DATA_DIR, "ffuf.json")
     url = f"http://{target}/FUZZ"
     r = run(["ffuf", "-w", wl, "-u", url, "-mc", "200,301,302",
              "-of", "json", "-o", out], timeout)
     if not os.path.exists(out):
-        add_finding(con, sid, "ffuf", target, "", "ffuf skipped",
-                    "info", r.reason or r.stderr)
-        return
+        return f"ffuf could not run ({r.reason or 'error'})."
     try:
         data = json.load(open(out))
     except (json.JSONDecodeError, OSError):
-        return
+        return "ffuf: no parseable output."
+    n = 0
     for res in data.get("results", []):
         add_finding(con, sid, "ffuf", target, "",
                     f"path found: {res.get('url','')}",
                     "low", f"status={res.get('status','')}")
+        n += 1
+    return f"ffuf: {n} path(s) found." if n else "ffuf: no content found."
 
 
-def nuclei_scan(target, timeout, con, sid):
+def nuclei_scan(target, timeout, con, sid) -> str:
+    if not tool_available("nuclei"):
+        return "nuclei not installed — skipped."
     os.makedirs(DATA_DIR, exist_ok=True)
     out = os.path.join(DATA_DIR, "nuclei.json")
     r = run(["nuclei", "-target", target, "-silent",
              "-jsonl-export", out], timeout)
     if not os.path.exists(out):
-        add_finding(con, sid, "nuclei", target, "", "nuclei skipped",
-                    "info", r.reason or r.stderr)
-        return
+        return f"nuclei could not run ({r.reason or 'error'})."
+    n = 0
     for row in _iter_jsonl(open(out).read()):
         info = row.get("info", {}) if isinstance(row, dict) else {}
         sev = info.get("severity", "info")
         name = info.get("name", row.get("template-id", "finding"))
         host = _first(row, "host", "matched-at", "matched")
-        # Store a short, readable detail instead of the whole JSON row:
-        # template id, any CVE, and where it matched.
         tid = row.get("template-id", "")
         matched = _first(row, "matched-at", "matched", "host")
         classif = info.get("classification", {}) or {}
@@ -198,6 +248,8 @@ def nuclei_scan(target, timeout, con, sid):
             bits.append(f"at {matched}")
         detail = " | ".join(bits)[:200]
         add_finding(con, sid, "nuclei", host, "", name, sev, detail)
+        n += 1
+    return f"nuclei: {n} finding(s)." if n else "nuclei: no findings."
 
 
 # ---- single-tool dispatch ---------------------------------------------
@@ -212,46 +264,59 @@ RECON_TOOLS = {
 }
 
 
-def run_single(tool: str, target: str, cfg: dict, con, sid) -> bool:
-    """Run one recon tool by name. Returns True if it was dispatched."""
+def run_single(tool: str, target: str, cfg: dict, con, sid) -> str:
+    """Run one recon tool by name. Returns a note string (what happened)."""
+    ok, reason = applicable(tool, target)
+    if not ok:
+        return reason
     timeouts = cfg.get("timeouts_seconds", {}) or {}
     default_t = timeouts.get("default", 300)
     if tool == "nmap":
-        nmap_scan(target, timeouts.get("nmap", 600), con, sid)
-    elif tool == "ffuf":
-        ffuf_scan(target, cfg, timeouts.get("ffuf", 300), con, sid)
-    elif tool == "nuclei":
-        nuclei_scan(target, timeouts.get("nuclei", 900), con, sid)
-    elif tool == "subfinder":
-        subdomains(target, default_t, con, sid)
-    elif tool == "httpx":
-        web_probe(target, default_t, con, sid)
-    else:
-        return False
-    return True
+        return nmap_scan(target, timeouts.get("nmap", 600), con, sid)
+    if tool == "ffuf":
+        return ffuf_scan(target, cfg, timeouts.get("ffuf", 300), con, sid)
+    if tool == "nuclei":
+        return nuclei_scan(target, timeouts.get("nuclei", 900), con, sid)
+    if tool == "subfinder":
+        _, note = subdomains(target, default_t, con, sid)
+        return note
+    if tool == "httpx":
+        return web_probe(target, default_t, con, sid)
+    return f"unknown tool: {tool}"
 
 
 # ---- orchestration ----------------------------------------------------
 
-def run_all(target, cfg, con, sid, nmap_only: bool = False):
-    """Run the recon pipeline against target.
+def run_all(target, cfg, con, sid) -> list[str]:
+    """Service-aware full assessment. Returns a list of per-tool notes.
 
-    nmap_only: caller passes True for nmap-only hosts (scope already
-    enforces this; this is belt-and-braces so ffuf/nuclei never fire).
+    Order: for a domain, enumerate subdomains / live web hosts first; then
+    nmap on everything; then ffuf only if nmap found a web port; then nuclei
+    (which carries templates for many non-web services too).
     """
     timeouts = cfg.get("timeouts_seconds", {}) or {}
     default_t = timeouts.get("default", 300)
+    notes: list[str] = []
+    ttype = target_type(target)
 
-    is_ip = _is_ip(target)
-    if not is_ip and not nmap_only:
-        hosts = subdomains(target, default_t, con, sid)
-        resolve(hosts, default_t, con, sid)
-        web_probe(target, default_t, con, sid)
+    if ttype == "domain":
+        hosts, n = subdomains(target, default_t, con, sid)
+        notes.append(n)
+        rn = resolve(hosts, default_t, con, sid)
+        if rn:
+            notes.append(rn)
+        notes.append(web_probe(target, default_t, con, sid))
+    else:
+        notes.append("Target is an IP — skipping subdomain/DNS tools "
+                     "(subfinder, dnsx, httpx).")
 
-    nmap_scan(target, timeouts.get("nmap", 600), con, sid)
+    notes.append(nmap_scan(target, timeouts.get("nmap", 600), con, sid))
 
-    if not nmap_only:
-        ffuf_scan(target, cfg, timeouts.get("ffuf", 300), con, sid)
-        nuclei_scan(target, timeouts.get("nuclei", 900), con, sid)
+    if has_web_service(con, sid):
+        notes.append(ffuf_scan(target, cfg, timeouts.get("ffuf", 300),
+                               con, sid))
+    else:
+        notes.append("ffuf skipped — no web service found by nmap.")
 
-    return True
+    notes.append(nuclei_scan(target, timeouts.get("nuclei", 900), con, sid))
+    return notes

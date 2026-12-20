@@ -117,8 +117,19 @@ def test_rule_based_summary_counts():
         {"severity": "critical", "tool": "nuclei", "name": "z", "host": "h"},
     ]
     s = report._rule_based_summary(findings)
-    assert "Total findings: 3" in s
-    assert "high=1" in s and "critical=1" in s
+    assert "3 findings" in s
+    assert "critical: 1" in s and "high: 1" in s
+
+
+def test_rule_based_summary_dedups_repeats():
+    # The core fix: a finding repeated many times is shown ONCE with a count,
+    # not listed over and over (which made the old report look corrupted).
+    findings = [{"severity": "high", "tool": "nuclei",
+                 "name": "FTP credential weakness", "host": "h",
+                 "port": "21", "detail": ""} for _ in range(8)]
+    s = report._rule_based_summary(findings)
+    assert s.count("FTP credential weakness") == 1
+    assert "×8" in s
 
 
 def test_build_report_without_api_keys(con, cfg, tmp_path, monkeypatch):
@@ -199,7 +210,9 @@ def test_ai_summary_falls_back_cleanly(cfg, monkeypatch):
         [{"severity": "low", "tool": "ffuf", "name": "p", "host": "h"}],
         "192.168.56.101", cfg)
     assert src == "rule-based"
-    assert "Total findings: 1" in text
+    assert "1 findings" in text
+    # a missing key must NOT produce a scary "[AI summary unavailable...]" prefix
+    assert "unavailable" not in text.lower()
 
 
 def test_compact_prompt_stays_small_for_big_scans():
@@ -213,6 +226,25 @@ def test_compact_prompt_stays_small_for_big_scans():
     prompt = report._findings_to_prompt(findings, "192.168.56.6")
     assert len(prompt) <= 9200  # bounded regardless of finding count
     assert "Severity breakdown" in prompt
+
+
+def test_target_typing_and_applicability():
+    assert recon.target_type("192.168.56.6") == "ip"
+    assert recon.target_type("example.com") == "domain"
+    ok, reason = recon.applicable("subfinder", "192.168.56.6")
+    assert ok is False and "domain" in reason
+    assert recon.applicable("nmap", "192.168.56.6")[0] is True
+    assert recon.applicable("subfinder", "example.com")[0] is True
+
+
+def test_has_web_service(con):
+    sid = db.new_session(con, "192.168.56.6", "recon")
+    db.add_finding(con, sid, "nmap", "192.168.56.6", "22",
+                   "open port: ssh", "info", "OpenSSH")
+    assert recon.has_web_service(con, sid) is False
+    db.add_finding(con, sid, "nmap", "192.168.56.6", "80",
+                   "open port: http", "info", "Apache")
+    assert recon.has_web_service(con, sid) is True
 
 
 def test_history_and_counts(con):

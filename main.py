@@ -249,6 +249,19 @@ def _tool_menu(title: str, tools_desc: dict, full_label: str) -> str | None:
 
 # ------------------------------------------------------------ menu actions
 
+def _show_notes(notes) -> None:
+    """Print per-tool run notes (what ran, what was skipped and why)."""
+    if isinstance(notes, str):
+        notes = [notes]
+    notes = [n for n in (notes or []) if n]
+    if not notes:
+        return
+    console.print("[dim]Run log:[/dim]")
+    for n in notes:
+        mark = "[yellow]•[/yellow]" if "skip" in n.lower() else "[green]•[/green]"
+        console.print(f"  {mark} {n}")
+
+
 def _menu_recon(cfg, con) -> None:
     sel = _tool_menu("Reconnaissance", recon.RECON_TOOLS,
                      "Full recon (all applicable tools)")
@@ -257,14 +270,21 @@ def _menu_recon(cfg, con) -> None:
     target = _ask_target(cfg)
     if not target:
         return
+    # Warn early if a single tool can't apply to this target type.
+    if sel != "all":
+        ok, reason = recon.applicable(sel, target)
+        if not ok:
+            console.print(f"[yellow]⚠ {reason}[/yellow]")
+            return
     mode = _ask_output(cfg)
     sid = db.new_session(con, target, f"recon:{sel}")
     label = "full recon" if sel == "all" else sel
     with console.status(f"[cyan]Running {label} on {target}...[/cyan]"):
         if sel == "all":
-            recon.run_all(target, cfg, con, sid)
+            notes = recon.run_all(target, cfg, con, sid)
         else:
-            recon.run_single(sel, target, cfg, con, sid)
+            notes = recon.run_single(sel, target, cfg, con, sid)
+    _show_notes(notes)
     _emit(con, sid, cfg, mode, interactive=True)
 
 
@@ -317,16 +337,26 @@ def _menu_stego(cfg, con) -> None:
     _emit(con, sid, cfg, mode, interactive=True)
 
 
+FULL_ASSESSMENT_BLURB = (
+    "Full assessment runs an automated, end-to-end scan of one host:\n"
+    "  it fingerprints open services, then tests them for known\n"
+    "  vulnerabilities and weak configurations, and compiles the results\n"
+    "  into a single prioritised report. Tools are selected automatically\n"
+    "  based on the target and the services found.")
+
+
 def _menu_full(cfg, con) -> None:
     """Full assessment of a host = every applicable recon tool."""
+    console.print(f"[cyan]{FULL_ASSESSMENT_BLURB}[/cyan]\n")
     target = _ask_target(cfg)
     if not target:
         return
     mode = _ask_output(cfg)
     sid = db.new_session(con, target, "full")
-    with console.status(f"[cyan]Full assessment of {target} "
-                        f"(nmap + ffuf + nuclei)...[/cyan]"):
-        recon.run_all(target, cfg, con, sid)
+    with console.status(f"[cyan]Assessing {target} — discovering and "
+                        f"testing services...[/cyan]"):
+        notes = recon.run_all(target, cfg, con, sid)
+    _show_notes(notes)
     _emit(con, sid, cfg, mode, interactive=True)
 
 
@@ -385,14 +415,14 @@ def _menu_loop(config: str | None = None) -> None:
         table = Table(show_header=False, box=None, pad_edge=False)
         table.add_column(justify="right", style="bold cyan")
         table.add_column()
-        table.add_row("1", "Reconnaissance      (nmap / ffuf / nuclei / …)")
-        table.add_row("2", "Credential recovery (identify & crack hashes)")
-        table.add_row("3", "Steganography       (inspect an image / audio file)")
-        table.add_row("4", "Full assessment     (all recon tools on a host)")
-        table.add_row("5", "Tools status")
-        table.add_row("6", "Saved reports")
-        table.add_row("7", "Scan history")
-        table.add_row("8", "About")
+        table.add_row("1", "Reconnaissance       Discover and scan a host or domain")
+        table.add_row("2", "Credential recovery  Identify and recover password hashes")
+        table.add_row("3", "Steganography        Inspect a file for hidden data")
+        table.add_row("4", "Full assessment      Automated end-to-end scan of a host")
+        table.add_row("5", "Tools status         Check which tools are installed")
+        table.add_row("6", "Saved reports        Open a previous report")
+        table.add_row("7", "Scan history         Review past runs")
+        table.add_row("8", "About                Version and project info")
         table.add_row("0", "Quit")
         console.print(table)
         choice = Prompt.ask(
@@ -438,14 +468,17 @@ def recon_cmd(
     if not ok:
         console.print(f"[red]Refused:[/red] {reason}")
         raise typer.Exit(code=1)
+    if tool != "all" and tool not in recon.RECON_TOOLS:
+        console.print(f"[red]Unknown tool:[/red] {tool}")
+        raise typer.Exit(code=1)
     con = db.connect()
     db.init_db(con)
     sid = db.new_session(con, target, f"recon:{tool}")
     if tool == "all":
-        recon.run_all(target, cfg, con, sid)
-    elif not recon.run_single(tool, target, cfg, con, sid):
-        console.print(f"[red]Unknown tool:[/red] {tool}")
-        raise typer.Exit(code=1)
+        notes = recon.run_all(target, cfg, con, sid)
+    else:
+        notes = recon.run_single(tool, target, cfg, con, sid)
+    _show_notes(notes)
     _emit(con, sid, cfg, _resolve_output(cfg, output))
 
 

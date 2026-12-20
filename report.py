@@ -91,29 +91,62 @@ def _findings_to_prompt(findings: list[dict], target: str,
     return "\n".join(lines)
 
 
+_REMEDIATION = {
+    "critical": "Patch or take the affected service offline immediately; "
+                "assume exposure and rotate any related credentials.",
+    "high": "Prioritise patching and disable default/weak credentials on "
+            "the affected services.",
+    "medium": "Schedule remediation; harden configuration and restrict "
+              "network exposure.",
+    "low": "Review and address as part of routine maintenance.",
+}
+
+
 def _rule_based_summary(findings: list[dict]) -> str:
-    """Deterministic summary used when no LLM is available."""
-    by_sev: dict[str, int] = {}
-    for f in findings:
-        s = (f.get("severity") or "info").lower()
-        by_sev[s] = by_sev.get(s, 0) + 1
-    highs = [f for f in findings
-             if (f.get("severity") or "").lower() in ("high", "critical")]
-    parts = [
-        "[Rule-based summary - AI service not used]",
-        f"Total findings: {len(findings)}.",
-        "By severity: " + ", ".join(
-            f"{k}={by_sev[k]}" for k in sorted(by_sev, key=lambda x: _SEV_ORDER.get(x, 9))
-        ) + ".",
-    ]
-    if highs:
-        parts.append("High/critical items:")
-        for f in highs:
-            parts.append(f"  - {f.get('tool','')}: {f.get('name','')} "
-                         f"({f.get('host','')})")
+    """Deterministic, clean Markdown summary used when no LLM is available.
+
+    Findings are deduplicated by (severity, tool, name) with a count, so a
+    repeated finding shows once as e.g. "FTP credential weakness (x8)"
+    instead of being listed eight times. Output is valid Markdown so it
+    renders as headings and bullet lists, not a wall of text.
+    """
+    by_sev = _counts(findings)
+    total = len(findings)
+    order = ("critical", "high", "medium", "low", "info")
+    breakdown = ", ".join(f"{k}: {by_sev[k]}" for k in order if by_sev.get(k))
+
+    groups = _group(findings)
+    priorities = [g for g in groups if g["severity"] in ("critical", "high")]
+    notable = [g for g in groups if g["severity"] in ("medium", "low")]
+
+    lines = [f"**{total} findings** — {breakdown or 'none'}.", ""]
+
+    if priorities:
+        lines.append("**Priorities — remediate first:**")
+        lines.append("")
+        for g in priorities[:15]:
+            cnt = f" ×{g['count']}" if g["count"] > 1 else ""
+            loc = ", ".join(sorted(g["locations"]))
+            where = f" on {loc}" if loc else ""
+            lines.append(f"- **{g['severity'].upper()}** — {g['name']}{cnt} "
+                         f"({g['tool']}{where})")
+        if len(priorities) > 15:
+            lines.append(f"- …and {len(priorities) - 15} more high/critical "
+                         "items (see the findings table).")
+        lines.append("")
+        # one remediation line per severity actually present
+        tips = [_REMEDIATION[s] for s in ("critical", "high")
+                if any(g["severity"] == s for g in priorities)]
+        lines.append("**Remediation:** " + " ".join(tips))
     else:
-        parts.append("No high or critical items recorded.")
-    return "\n".join(parts)
+        lines.append("No high or critical issues were recorded.")
+
+    if notable:
+        kinds = ", ".join(dict.fromkeys(g["name"] for g in notable[:6]))
+        lines += ["", f"**Also noted (medium/low):** {kinds}"
+                  + (" …" if len(notable) > 6 else "") + "."]
+
+    return "\n".join(lines)
 
 
 def _ai_groq(prompt: str, model: str) -> str:
@@ -158,24 +191,25 @@ def ai_summary(findings: list[dict], target: str, cfg: dict) -> tuple[str, str]:
                     ("gemini", _ai_gemini, llm.get("gemini_model", ""))]
 
     calls = 0
-    last_err = ""
+    api_err = ""  # a real API/network/quota failure (not a missing key)
     for name, fn, model in attempts:
         key = "GROQ_API_KEY" if name == "groq" else "GEMINI_API_KEY"
         if not os.environ.get(key) or not model:
-            last_err = f"{name}: no API key or model configured"
-            continue
+            continue  # no key configured is expected, not an error to show
         if calls >= cap:
             break
         calls += 1
         try:
             return fn(prompt, model), name
         except Exception as e:  # any SDK/network/quota error -> try backup
-            last_err = f"{name}: {e}"
+            api_err = str(e).splitlines()[0][:160]
             continue
 
     text = _rule_based_summary(findings)
-    if last_err:
-        text = f"[AI summary unavailable: {last_err}]\n" + text
+    # Only note a problem when an AI call was actually attempted and failed.
+    if api_err:
+        text = (f"_AI summary unavailable ({api_err}); showing a rule-based "
+                f"summary._\n\n") + text
     return text, "rule-based"
 
 
