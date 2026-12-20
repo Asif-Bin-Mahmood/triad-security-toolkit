@@ -181,8 +181,23 @@ def nuclei_scan(target, timeout, con, sid):
         sev = info.get("severity", "info")
         name = info.get("name", row.get("template-id", "finding"))
         host = _first(row, "host", "matched-at", "matched")
-        add_finding(con, sid, "nuclei", host, "", name, sev,
-                    json.dumps(row)[:1000])
+        # Store a short, readable detail instead of the whole JSON row:
+        # template id, any CVE, and where it matched.
+        tid = row.get("template-id", "")
+        matched = _first(row, "matched-at", "matched", "host")
+        classif = info.get("classification", {}) or {}
+        cves = classif.get("cve-id") or []
+        if isinstance(cves, str):
+            cves = [cves]
+        bits = []
+        if tid:
+            bits.append(tid)
+        if cves:
+            bits.append(", ".join(cves))
+        if matched and matched != host:
+            bits.append(f"at {matched}")
+        detail = " | ".join(bits)[:200]
+        add_finding(con, sid, "nuclei", host, "", name, sev, detail)
 
 
 # ---- orchestration ----------------------------------------------------
