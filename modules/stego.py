@@ -87,19 +87,31 @@ def steghide_check(path, timeout, con, sid, password: str | None = None,
                    wordlist: str | None = None):
     """Try steghide with a known password, else stegseek with a wordlist."""
     if password is not None and tool_available("steghide"):
+        out = path + ".steghide.out"
+        if os.path.exists(out):
+            os.remove(out)
         r = run(["steghide", "extract", "-sf", path, "-p", password,
-                 "-xf", path + ".out"], timeout)
-        ok = r.ok and os.path.exists(path + ".out")
+                 "-xf", out, "-f"], timeout)
+        ok = os.path.exists(out) and os.path.getsize(out) >= 0 and r.ok
         add_finding(con, sid, "steghide", path, "",
                     "extracted with password" if ok else "steghide: no data",
-                    "high" if ok else "info", r.reason or r.stderr)
+                    "high" if ok else "info",
+                    (r.reason or (r.stderr + r.stdout))[:500])
         return
     if wordlist and os.path.exists(wordlist) and tool_available("stegseek"):
-        r = run(["stegseek", path, wordlist], timeout)
-        ok = r.ok and ("Found passphrase" in r.stdout or r.stdout.strip())
+        out = path + ".stegseek.out"
+        if os.path.exists(out):
+            os.remove(out)
+        # -xf sets the output file; -f forces overwrite. Success is judged
+        # by the "Found passphrase" line (in stdout OR stderr), not the exit
+        # code, because stegseek's exit status is not a reliable signal.
+        r = run(["stegseek", "-sf", path, "-wl", wordlist, "-xf", out, "-f"],
+                timeout)
+        combined = (r.stdout or "") + (r.stderr or "")
+        ok = "Found passphrase" in combined or os.path.exists(out)
         add_finding(con, sid, "stegseek", path, "",
                     "passphrase/data found" if ok else "stegseek: no data",
-                    "high" if ok else "info", r.stdout[:500] or r.reason)
+                    "high" if ok else "info", combined[:500] or r.reason)
         return
     add_finding(con, sid, "steghide", path, "", "steghide/stegseek skipped",
                 "info", "no password and no usable wordlist, or not installed")

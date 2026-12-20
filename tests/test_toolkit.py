@@ -16,6 +16,8 @@ import scope
 import report
 from modules import recon
 from modules import credential
+from modules import stego
+from runner import ToolResult
 
 
 @pytest.fixture
@@ -161,6 +163,46 @@ def test_credential_identifies_md5(con):
     assert cands[0].get("hashcat") is not None
     rows = db.get_findings(con, sid)
     assert any("possible type" in r["name"] for r in rows)
+
+
+def test_stegseek_found_passphrase_in_stderr(con, tmp_path, monkeypatch):
+    # Regression: success must be detected from the "Found passphrase"
+    # line even when it is on stderr and the exit code is non-zero.
+    img = tmp_path / "hidden.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0 fake jpeg")
+    wl = tmp_path / "wl.txt"
+    wl.write_text("password\n")
+
+    def fake_run(cmd, timeout):
+        assert cmd[0] == "stegseek"
+        return ToolResult(False, "", '[i] Found passphrase: "password"', 1)
+
+    monkeypatch.setattr(stego, "run", fake_run)
+    monkeypatch.setattr(stego, "tool_available", lambda n: True)
+    sid = db.new_session(con, "hidden.jpg", "stego")
+    stego.steghide_check(str(img), 30, con, sid, password=None, wordlist=str(wl))
+    rows = db.get_findings(con, sid)
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "high"
+    assert "found" in rows[0]["name"].lower()
+
+
+def test_stego_no_data_when_nothing_found(con, tmp_path, monkeypatch):
+    img = tmp_path / "plain.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0 fake jpeg")
+    wl = tmp_path / "wl.txt"
+    wl.write_text("password\n")
+
+    def fake_run(cmd, timeout):
+        return ToolResult(False, "", "[!] no match", 1)
+
+    monkeypatch.setattr(stego, "run", fake_run)
+    monkeypatch.setattr(stego, "tool_available", lambda n: True)
+    sid = db.new_session(con, "plain.jpg", "stego")
+    stego.steghide_check(str(img), 30, con, sid, password=None, wordlist=str(wl))
+    rows = db.get_findings(con, sid)
+    assert rows[0]["severity"] == "info"
+    assert "no data" in rows[0]["name"].lower()
 
 
 def test_ai_summary_falls_back_cleanly(cfg, monkeypatch):
