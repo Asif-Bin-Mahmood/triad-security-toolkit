@@ -19,29 +19,47 @@ from runner import run, tool_available
 from db import add_finding
 
 
-def identify(hash_value: str, timeout: int, con, sid) -> list[str]:
-    """Return a list of likely hash-type names for one hash string."""
-    r = run(["nth", "-t", hash_value, "-g"], timeout)
-    if not r.ok:
-        add_finding(con, sid, "name-that-hash", "", "", "hash id skipped",
-                    "info", r.reason or r.stderr)
-        return []
-    names: list[str] = []
+def _identify_raw(hash_value: str) -> dict:
+    """Return name-that-hash's result dict for one hash.
+
+    Prefers the Python module API (no PATH dependency); falls back to the
+    `nth` CLI if the module isn't importable for some reason.
+    """
     try:
-        data = json.loads(r.stdout)
-        # nth greppable JSON maps the hash -> list of {name, hashcat, john...}
-        for _hash, candidates in data.items():
-            for c in candidates:
-                nm = c.get("name")
-                if nm:
-                    names.append(nm)
-                    add_finding(con, sid, "name-that-hash", "", "",
-                                f"possible type: {nm}", "info",
-                                f"hashcat_mode={c.get('hashcat')}")
-    except (json.JSONDecodeError, AttributeError):
-        add_finding(con, sid, "name-that-hash", "", "", "hash id (raw)",
-                    "info", r.stdout[:500])
-    return names
+        from name_that_hash import runner as nth_runner  # lazy import
+        js = nth_runner.api_return_hashes_as_json([hash_value])
+        return json.loads(js) if isinstance(js, str) else js
+    except Exception:
+        r = run(["nth", "-t", hash_value, "-g"], 60)
+        if r.ok:
+            try:
+                return json.loads(r.stdout)
+            except json.JSONDecodeError:
+                return {}
+        return {}
+
+
+def identify(hash_value: str, timeout: int, con, sid) -> list[dict]:
+    """Record likely hash types for one hash; return the candidate dicts.
+
+    Each candidate has at least: name, hashcat (mode number), john (format).
+    """
+    data = _identify_raw(hash_value)
+    if not data:
+        add_finding(con, sid, "name-that-hash", "", "", "hash id skipped",
+                    "info", "name-that-hash unavailable or no match")
+        return []
+    candidates: list[dict] = []
+    for _hash, cands in data.items():
+        for c in cands:
+            nm = c.get("name")
+            if nm:
+                candidates.append(c)
+                add_finding(con, sid, "name-that-hash", "", "",
+                            f"possible type: {nm}", "info",
+                            f"hashcat_mode={c.get('hashcat')} "
+                            f"john={c.get('john')}")
+    return candidates
 
 
 def crack_hashcat(hash_file: str, mode: str, wordlist: str,
@@ -96,8 +114,12 @@ def crack_john(hash_file: str, fmt: str, wordlist: str,
 
 
 def run_all(hash_file: str, cfg: dict, con, sid,
-            hashcat_mode: str = "0", john_format: str = "raw-md5"):
-    """Identify every hash in the file, then try to recover them."""
+            hashcat_mode: str | None = None, john_format: str | None = None):
+    """Identify every hash in the file, then try to recover them.
+
+    If hashcat_mode / john_format are not given, they are taken from the
+    top candidate that name-that-hash reports for the first hash.
+    """
     timeouts = cfg.get("timeouts_seconds", {}) or {}
     t = timeouts.get("default", 300)
     wl = (cfg.get("wordlists", {}) or {}).get("passwords", "")
@@ -107,10 +129,23 @@ def run_all(hash_file: str, cfg: dict, con, sid,
                     "info", f"not found: {hash_file}")
         return False
 
+    first_candidates: list[dict] = []
     for line in open(hash_file):
         h = line.strip()
         if h:
-            identify(h, t, con, sid)
+            cands = identify(h, t, con, sid)
+            if cands and not first_candidates:
+                first_candidates = cands
+
+    # Auto-pick crack parameters from the top candidate if not supplied.
+    if first_candidates:
+        top = first_candidates[0]
+        if hashcat_mode is None and top.get("hashcat") is not None:
+            hashcat_mode = str(top["hashcat"])
+        if john_format is None and top.get("john"):
+            john_format = str(top["john"])
+    hashcat_mode = hashcat_mode if hashcat_mode is not None else "0"
+    john_format = john_format if john_format else "raw-md5"
 
     if tool_available("hashcat"):
         crack_hashcat(hash_file, hashcat_mode, wl, t, con, sid)

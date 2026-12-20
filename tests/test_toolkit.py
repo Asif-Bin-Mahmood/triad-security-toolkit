@@ -15,6 +15,7 @@ import db
 import scope
 import report
 from modules import recon
+from modules import credential
 
 
 @pytest.fixture
@@ -149,6 +150,17 @@ def test_build_report_without_api_keys(con, cfg, tmp_path, monkeypatch):
     assert data["findings"][0]["severity"] == "high"
     # markdown contains the finding
     assert "CVE-xxxx" in open(paths["markdown"]).read()
+
+
+def test_credential_identifies_md5(con):
+    sid = db.new_session(con, "hashes.txt", "credential")
+    cands = credential.identify("5f4dcc3b5aa765d61d8327deb882cf99", 60, con, sid)
+    names = [c.get("name") for c in cands]
+    assert "MD5" in names
+    # the top candidate carries a hashcat mode and a john format
+    assert cands[0].get("hashcat") is not None
+    rows = db.get_findings(con, sid)
+    assert any("possible type" in r["name"] for r in rows)
 
 
 def test_ai_summary_falls_back_cleanly(cfg, monkeypatch):

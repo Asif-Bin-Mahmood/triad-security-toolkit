@@ -27,9 +27,20 @@ console = Console()
 
 ALL_TOOLS = [
     "subfinder", "dnsx", "httpx", "nmap", "ffuf", "nuclei",
-    "nth", "hashcat", "john",
+    "hashcat", "john",
     "exiftool", "binwalk3", "binwalk", "zsteg", "steghide", "stegseek",
 ]
+
+
+def _name_that_hash_ok() -> bool:
+    """name-that-hash works via its Python module OR the nth CLI."""
+    if tool_available("nth"):
+        return True
+    try:
+        import name_that_hash  # noqa: F401
+        return True
+    except Exception:
+        return False
 
 
 def _print_findings(con, sid: int) -> None:
@@ -63,6 +74,10 @@ def doctor() -> None:
     for t in ALL_TOOLS:
         ok = tool_available(t)
         table.add_row(t, "[green]found[/green]" if ok else "[red]missing[/red]")
+    # name-that-hash: usable via Python module even without the CLI on PATH.
+    nth_ok = _name_that_hash_ok()
+    table.add_row("name-that-hash",
+                  "[green]found[/green]" if nth_ok else "[red]missing[/red]")
     console.print(table)
     for key in ("GROQ_API_KEY", "GEMINI_API_KEY"):
         present = bool(os.environ.get(key))
@@ -98,7 +113,7 @@ def _run_module(module_name: str, target: str, yes: bool, config: str | None):
 
 @app.command(name="credential")
 def credential_cmd(hash_file: str,
-                   mode: str = typer.Option("0", help="hashcat -m mode number"),
+                   mode: str = typer.Option(None, help="hashcat -m mode (auto-detected if omitted)"),
                    config: str = typer.Option(None, "--config")):
     """Identify and try to recover hashes from a user-supplied hash file.
 

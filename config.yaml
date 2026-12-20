@@ -26,8 +26,8 @@ timeouts_seconds:
 # Wordlists. ffuf needs a content-discovery list; the crackers need a
 # password list. These are the usual Kali paths - change if yours differ.
 wordlists:
-  content: /usr/share/wordlists/dirb/common.txt
-  passwords: /usr/share/wordlists/rockyou.txt
+  content: ~/.local/share/wordlists/common.txt
+  passwords: ~/.local/share/wordlists/rockyou.txt
 
 # AI report settings.
 #   provider: groq (main) or gemini (backup)

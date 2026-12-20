@@ -38,6 +38,12 @@ def load_config(path: str | None = None) -> dict:
         cfg = yaml.safe_load(f)
     if not isinstance(cfg, dict) or "allowed_targets" not in cfg:
         raise ScopeError(f"config at {path} is missing allowed_targets")
+    # Expand ~ in wordlist paths so modules get absolute, usable paths.
+    wl = cfg.get("wordlists", {}) or {}
+    for k, v in list(wl.items()):
+        if isinstance(v, str):
+            wl[k] = os.path.expanduser(v)
+    cfg["wordlists"] = wl
     return cfg
 
 
