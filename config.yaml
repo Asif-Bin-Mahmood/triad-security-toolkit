@@ -1,0 +1,43 @@
+# Integrated Security Assessment Toolkit - configuration
+#
+# SAFETY CORE: only hosts listed under allowed_targets may be actively
+# scanned. Edit this list to match the IPs of YOUR OWN lab VMs
+# (see the build manual, section 1 - build the lab first).
+
+# Only these targets may be scanned actively. Everything else is refused.
+allowed_targets:
+  - 192.168.56.101      # DVWA VM            (change to your lab IP)
+  - 192.168.56.102      # Metasploitable 2   (change to your lab IP)
+  - scanme.nmap.org     # light nmap only (Nmap project gives permission)
+
+# Hosts here may ONLY be touched by nmap. The fuzzer (ffuf) and nuclei
+# are refused against them, no matter what. scanme.nmap.org belongs here.
+nmap_only_targets:
+  - scanme.nmap.org
+
+# Per-tool time limits in seconds. A tool that runs longer is killed so
+# one slow scan never freezes the whole program.
+timeouts_seconds:
+  default: 300
+  nmap: 600
+  nuclei: 900
+  ffuf: 300
+
+# Wordlists. ffuf needs a content-discovery list; the crackers need a
+# password list. These are the usual Kali paths - change if yours differ.
+wordlists:
+  content: /usr/share/wordlists/dirb/common.txt
+  passwords: /usr/share/wordlists/rockyou.txt
+
+# AI report settings.
+#   provider: groq (main) or gemini (backup)
+#   model:    a model that is on the provider's FREE list on the day you
+#             run it. Read the provider's rate-limit/models page and put a
+#             current free model name here. The defaults below are common
+#             free choices but MUST be verified - they change over time.
+#   max_calls_per_session: hard cap so a bug can't spend your free quota.
+llm:
+  provider: groq
+  groq_model: "llama-3.3-70b-versatile"     # VERIFY on Groq's free list
+  gemini_model: "gemini-2.0-flash"          # VERIFY on Gemini's free list
+  max_calls_per_session: 1

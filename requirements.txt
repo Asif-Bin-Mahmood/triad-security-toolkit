@@ -1,0 +1,9 @@
+# Python libraries for the toolkit (install into a venv)
+typer
+rich
+pyyaml
+name-that-hash
+groq
+google-genai
+# dev/test only
+pytest

@@ -1,0 +1,10 @@
+venv/
+data/*.db
+data/*.xml
+data/*.json
+data/report_session_*.md
+data/report_session_*.html
+__pycache__/
+*.pyc
+.pytest_cache/
+_extracted*/
