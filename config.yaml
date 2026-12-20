@@ -6,8 +6,7 @@
 
 # Only these targets may be scanned actively. Everything else is refused.
 allowed_targets:
-  - 192.168.56.101      # DVWA VM            (change to your lab IP)
-  - 192.168.56.102      # Metasploitable 2   (change to your lab IP)
+  - 192.168.56.6        # Metasploitable 2   (user's lab VM)
   - scanme.nmap.org     # light nmap only (Nmap project gives permission)
 
 # Hosts here may ONLY be touched by nmap. The fuzzer (ffuf) and nuclei
@@ -38,6 +37,6 @@ wordlists:
 #   max_calls_per_session: hard cap so a bug can't spend your free quota.
 llm:
   provider: groq
-  groq_model: "llama-3.3-70b-versatile"     # VERIFY on Groq's free list
+  groq_model: "openai/gpt-oss-120b"         # verified available on this key
   gemini_model: "gemini-2.0-flash"          # VERIFY on Gemini's free list
   max_calls_per_session: 1
