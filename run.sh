@@ -15,6 +15,12 @@ export PATH="$HOME/.local/go/bin:$HOME/go/bin:$PATH"
 #   echo 'export GROQ_API_KEY=your_key' > ~/.config/sectoolkit.env
 # It is outside the repo and never committed. Without it, the toolkit
 # still produces a full report using its built-in rule-based summary.
+# A .env file in the project folder (copied from .env.example) also works.
+if [ -f "$DIR/.env" ]; then
+    set -a
+    . "$DIR/.env"
+    set +a
+fi
 if [ -f "$HOME/.config/sectoolkit.env" ]; then
     set -a
     . "$HOME/.config/sectoolkit.env"
