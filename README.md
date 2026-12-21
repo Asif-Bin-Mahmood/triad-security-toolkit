@@ -1,143 +1,174 @@
-# TRIAD — Security Assessment Toolkit
+# TRIAD
 
-*by Durbol Shikari*
+**Integrated Security Assessment Toolkit**: reconnaissance, credential recovery and steganography in one terminal app.
 
-> **TRIAD** — three modules (reconnaissance, credential recovery,
-> steganography), a nod to the CIA triad. Launch it with `./run.sh`.
+![TRIAD](assets/screenshot.png)
 
-A terminal toolkit that orchestrates well-known security tools against a
-**closed lab you own**, stores every result in one SQLite database, and
-writes a report with an AI-assisted (or rule-based) summary.
+TRIAD orchestrates well-known open-source security tools from a single
+interactive menu. It runs reconnaissance against a host or domain, identifies
+and cracks password hashes, and inspects files for hidden data. Every result
+is stored in one SQLite database and written up as a JSON, Markdown and HTML
+report with an AI-assisted summary, or a rule-based summary when no API key is
+set.
 
-> **Authorised use only.** Nothing active runs until the scope gate
-> confirms the target is in `config.yaml`'s allow-list and you confirm
-> ownership. Build the lab (DVWA, Metasploitable) on a host-only network
-> first — see the build manual, section 1.
+The name is a nod to the CIA triad: three modules, one toolkit.
 
-## Layout
+## Features
 
-```
-sectoolkit/
-  main.py          terminal menu + subcommands (interface layer)
-  config.yaml      allow-list, timeouts, wordlists, LLM model name
-  scope.py         the authorisation / allow-list gate (SAFETY CORE)
-  db.py            SQLite data layer
-  runner.py        runs an external tool safely (arg-list + timeout)
-  report.py        builds JSON/Markdown/HTML + AI summary (+ fallback)
-  modules/
-    recon.py       subfinder, dnsx, httpx, nmap, ffuf, nuclei
-    credential.py  name-that-hash, hashcat, John
-    stego.py       exiftool, binwalk, zsteg, steghide/stegseek
-  data/            SQLite file and reports are written here
-  tests/           pytest suite for the safety core + data/report layers
-```
+- **Reconnaissance**: discover and scan a host or domain with nmap, ffuf,
+  nuclei, subfinder, dnsx and httpx.
+- **Credential recovery**: identify hashes with name-that-hash and recover
+  them with hashcat or John the Ripper.
+- **Steganography**: inspect images and audio for hidden data with exiftool,
+  binwalk, zsteg, steghide and stegseek.
+- **Full assessment**: automated end-to-end scan of a host, choosing tools
+  based on the services it finds.
+- **Tools status**: shows which external tools are installed and which are
+  missing. Missing tools are skipped, never fatal.
+- **Saved reports**: open any previous report.
+- **Scan history**: review past runs, stored in SQLite, with an audit log in
+  `data/triad.log`.
+- **Flexible output**: print findings in the terminal, write a report, or
+  both.
+- **Optional allow-list**: restrict TRIAD to an approved set of targets for
+  shared or lab environments.
 
-## Setup
+## Requirements
+
+- Linux
+- Python 3.10+
+- The external tools you want to use, installed and on your `PATH`:
+
+| Module | Tools |
+|---|---|
+| Reconnaissance | `nmap`, `ffuf`, `nuclei`, `subfinder`, `dnsx`, `httpx` |
+| Credential recovery | `hashcat`, `john` |
+| Steganography | `exiftool`, `binwalk`, `zsteg`, `steghide`, `stegseek` |
+
+Python dependencies are listed in [`requirements.txt`](requirements.txt).
+
+## Installation
 
 ```bash
-cd sectoolkit
+git clone https://github.com/Asif-Bin-Mahmood/triad-security-toolkit.git
+cd triad-security-toolkit
+
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-The external security tools (nmap, nuclei, hashcat, exiftool, ...) are
-installed separately — see the build manual, section 2. Run
-`python main.py tools` to see which are present. Missing tools are
-skipped and recorded, never fatal.
-
-### AI report key (optional)
+Check which external tools are available:
 
 ```bash
-export GROQ_API_KEY="your_key"      # main
-export GEMINI_API_KEY="your_key"    # backup
+python main.py tools
 ```
 
-Put a **current free** model name in `config.yaml` (the free lists
-change). With no key set, the report still builds using a deterministic
+## Configuration
+
+### API key (optional)
+
+The AI-written report summary uses Groq, with Gemini as a backup. Copy the
+example file and add your key:
+
+```bash
+cp .env.example .env
+# then edit .env and set GROQ_API_KEY (and optionally GEMINI_API_KEY)
+```
+
+Without an API key, TRIAD still produces a full report using its built-in
 rule-based summary.
 
-## Use — the menu (no commands to memorise)
+### `config.yaml`
 
-Just launch:
+| Setting | Purpose |
+|---|---|
+| `allowed_targets` | Optional allow-list. Empty means any target is accepted. |
+| `timeouts_seconds` | Per-tool time limits, so one slow scan never freezes the program. |
+| `wordlists` | Paths to the content-discovery and password wordlists. |
+| `output` | Default output mode: `terminal`, `report` or `both`. |
+| `llm` | AI provider and model names for the report summary. |
+
+## Usage
+
+Launch the interactive menu:
 
 ```bash
 ./run.sh
 ```
 
-This opens the interactive menu:
+`run.sh` adds the Go tool paths, loads your `.env`, and opens the menu.
+`python main.py` with no arguments opens the same menu.
 
 ```
-1  Reconnaissance      (nmap / ffuf / nuclei / …)
-2  Credential recovery (identify & crack hashes)
-3  Steganography       (inspect an image / audio file)
-4  Full assessment     (all recon tools on a host)
-5  Tools status
-6  Saved reports
-7  Scan history
-8  About
+1  Reconnaissance       Discover and scan a host or domain
+2  Credential recovery  Identify and recover password hashes
+3  Steganography        Inspect a file for hidden data
+4  Full assessment      Automated end-to-end scan of a host
+5  Tools status         Check which tools are installed
+6  Saved reports        Open a previous report
+7  Scan history         Review past runs
+8  About                Version and project info
 0  Quit
 ```
 
-Findings print with colour-coded severities and a counts summary; every
-run is appended to an audit log (`data/triad.log`); scan history lives in
-the database (menu 7, or `python main.py history`); and
-`python main.py --version` / `about` identify the tool.
+### Command line
 
-Each module lets you run **a single tool** (just nmap, just ffuf, just
-exiftool, …) **or a full run**, then choose how you want the results:
-
-```
-Output: terminal | report | both
-```
-
-- **terminal** — just print the findings table, no files
-- **report**   — write the JSON + Markdown + HTML report
-- **both**     — do both (the default)
-
-Running `python main.py` with no arguments opens the same menu.
-
-### Targets and the optional allow-list
-
-By default TRIAD runs against any target you give it, like an ordinary
-scanner. If you want a hard guard rail (e.g. a shared lab), fill in
-`allowed_targets` in `config.yaml`; when it's non-empty, only those
-targets are accepted. Leave it empty for no restriction.
-
-### AI report key (optional)
-
-To enable the AI summary, save your key once:
+Every module is also available as a sub-command for scripting:
 
 ```bash
-mkdir -p ~/.config && echo 'export GROQ_API_KEY=your_key' > ~/.config/sectoolkit.env
-```
-
-`run.sh` loads it automatically (the file is outside the repo, never
-committed). Put a current **free** model name in `config.yaml`. Without a
-key, the toolkit still produces a full report using a rule-based summary.
-
-### Sub-commands (for scripting / CI)
-
-```bash
-python main.py tools                                  # what's installed
-python main.py recon 192.168.56.6                     # full recon
-python main.py recon 192.168.56.6 --tool nmap         # just one tool
+python main.py recon example.com                      # full recon
+python main.py recon 192.168.56.6 --tool nmap         # a single tool
 python main.py recon 192.168.56.6 --output terminal   # no report files
-python main.py credential hashes.txt                  # identify + crack
+python main.py credential hashes.txt                  # identify and crack
 python main.py credential hashes.txt --no-crack       # identify only
-python main.py stego pic.png --tool exiftool          # just one tool
+python main.py stego image.png --tool exiftool        # a single tool
+python main.py history                                # past runs
+python main.py --version
 ```
 
-`--tool` picks a single tool (default `all`); `--output` is
-`terminal | report | both` (default from `config.yaml`).
+`--tool` picks one tool (default `all`). `--output` is `terminal`, `report`
+or `both`.
+
+## Project structure
+
+```
+.
+├── main.py            Interactive menu and CLI commands
+├── runner.py          Runs external tools safely (argument lists + timeouts)
+├── scope.py           Target validation and optional allow-list
+├── db.py              SQLite data layer
+├── report.py          JSON / Markdown / HTML reports and AI summary
+├── tlog.py            Audit log
+├── modules/
+│   ├── recon.py       Reconnaissance tools
+│   ├── credential.py  Hash identification and cracking
+│   └── stego.py       Steganography tools
+├── tests/             pytest suite
+├── assets/            Screenshots
+├── data/              Database, reports and logs (created at runtime)
+├── config.yaml        Configuration
+├── requirements.txt   Python dependencies
+└── run.sh             Launcher
+```
 
 ## Tests
 
 ```bash
-cd sectoolkit && venv/bin/python -m pytest -q
+python -m pytest -q
 ```
 
-The suite covers the scope gate (refuses unlisted targets, blocks
-ffuf/nuclei on nmap-only hosts, requires confirmation), the database,
-nmap-XML parsing, and the report builder with its rule-based fallback —
-none of which need the external tools installed.
+The tests cover target validation, the database, nmap XML parsing and the
+report builder. None of them need the external tools installed.
+
+## Legal and ethical use
+
+TRIAD is intended **only for authorized security testing and education**.
+Use it only on systems you own or have explicit written permission to test.
+Scanning, cracking or probing systems without authorization is illegal in
+most countries. The authors accept no responsibility for misuse or damage
+caused by this software.
+
+## Author
+
+**Durbol Shikari**, developed by Asif Bin Mahmood.
