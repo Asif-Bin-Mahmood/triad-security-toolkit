@@ -22,6 +22,59 @@ from runner import run, tool_available
 from db import add_finding
 
 
+# Magic-byte signatures, so a recovered binary payload is named by its type
+# instead of being dumped as unreadable bytes into the report.
+_MAGIC = [
+    (b"\x89PNG\r\n\x1a\n", "PNG image"),
+    (b"\xff\xd8\xff", "JPEG image"),
+    (b"GIF8", "GIF image"),
+    (b"%PDF", "PDF document"),
+    (b"PK\x03\x04", "ZIP archive"),
+    (b"\x1f\x8b", "gzip archive"),
+    (b"\x7fELF", "ELF executable"),
+    (b"Rar!\x1a\x07", "RAR archive"),
+    (b"BZh", "bzip2 archive"),
+]
+
+
+def _sniff_type(data: bytes) -> str:
+    for sig, name in _MAGIC:
+        if data.startswith(sig):
+            return name
+    return "binary data"
+
+
+def _describe_recovered(out_path: str) -> str:
+    """Describe the data extracted from a stego carrier, so the report shows
+    WHAT was recovered: the text itself when it is printable, otherwise the
+    detected file type and size. Never dumps raw binary into the report."""
+    try:
+        size = os.path.getsize(out_path)
+        with open(out_path, "rb") as fh:
+            data = fh.read(8192)
+    except OSError:
+        return "recovered hidden data (could not read it back)"
+    if not data:
+        return "recovered an empty payload (0 bytes)"
+    # A known file signature settles it: name the file type, never dump bytes.
+    kind = _sniff_type(data)
+    if kind != "binary data":
+        return f"recovered a {size}-byte hidden {kind} (saved to {out_path})"
+    # Otherwise decide text vs binary from the raw bytes: real binary fails a
+    # strict UTF-8 decode or is full of control characters.
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"recovered a {size}-byte hidden binary file (saved to {out_path})"
+    nonprint = sum(1 for c in text if not (c.isprintable() or c in "\r\n\t"))
+    if nonprint <= 0.10 * len(text):
+        one_line = " ".join(text.split())
+        if len(one_line) > 200:
+            one_line = one_line[:200] + " ..."
+        return f'recovered {size} bytes of hidden text: "{one_line}"'
+    return f"recovered a {size}-byte hidden binary file (saved to {out_path})"
+
+
 def _binwalk_cmd() -> str | None:
     """Kali packages the Rust binwalk as binwalk3; elsewhere it's binwalk."""
     if tool_available("binwalk3"):
@@ -154,19 +207,11 @@ def steghide_check(path, timeout, con, sid, password: str | None = None,
         # shows what was actually hidden, not just steghide's status line.
         # Extracting with a password you already supplied only confirms a
         # payload exists, so this is low severity, not high.
-        preview = ""
-        if ok:
-            try:
-                with open(out, "rb") as fh:
-                    raw = fh.read(300)
-                preview = raw.decode("utf-8", "replace").strip()
-            except OSError:
-                preview = ""
+        detail = (_describe_recovered(out) if ok
+                  else (r.reason or (r.stderr + r.stdout))[:500])
         add_finding(con, sid, "steghide", path, "",
                     "extracted with password" if ok else "steghide: no data",
-                    "low" if ok else "info",
-                    (f"recovered {os.path.getsize(out)} bytes: {preview}"
-                     if ok else (r.reason or (r.stderr + r.stdout))[:500]))
+                    "low" if ok else "info", detail)
         return
     if wordlist and os.path.exists(wordlist) and tool_available("stegseek"):
         out = path + ".stegseek.out"
@@ -180,21 +225,20 @@ def steghide_check(path, timeout, con, sid, password: str | None = None,
         combined = (r.stdout or "") + (r.stderr or "")
         ok = "Found passphrase" in combined or os.path.exists(out)
         # A passphrase recovered from a wordlist means it was weak and
-        # guessable - a genuine finding, so medium severity. Read the
-        # recovered payload back so the report shows the hidden content.
-        preview = ""
+        # guessable - a genuine finding, so medium severity. Show both the
+        # cracked passphrase and WHAT was recovered, so the report reveals the
+        # hidden content, not just that something was found.
+        m = re.search(r'Found passphrase:\s*"?([^"\n]*)"?', combined)
+        passphrase = (m.group(1).strip() if m else "")
         if ok and os.path.exists(out):
-            try:
-                with open(out, "rb") as fh:
-                    raw = fh.read(300)
-                preview = raw.decode("utf-8", "replace").strip()
-            except OSError:
-                preview = ""
+            recovered = _describe_recovered(out)
+            detail = (f'passphrase "{passphrase}" cracked - {recovered}'
+                      if passphrase else recovered)
+        else:
+            detail = combined[:500] or r.reason
         add_finding(con, sid, "stegseek", path, "",
                     "weak passphrase - data recovered" if ok else "stegseek: no data",
-                    "medium" if ok else "info",
-                    (f"recovered: {preview}" if preview
-                     else combined[:500] or r.reason))
+                    "medium" if ok else "info", detail)
         return
     add_finding(con, sid, "steghide", path, "", "steghide/stegseek skipped",
                 "info", "no password and no usable wordlist, or not installed")
