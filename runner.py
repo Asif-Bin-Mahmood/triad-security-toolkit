@@ -33,12 +33,16 @@ def tool_available(name: str) -> bool:
     return shutil.which(name) is not None
 
 
-def run(cmd_list: list[str], timeout: int) -> ToolResult:
+def run(cmd_list: list[str], timeout: int,
+        input_text: str | None = None) -> ToolResult:
     """Run a tool as an argument list with a timeout.
 
     Never raises for the ordinary failures (missing tool, timeout,
     non-zero exit): it reports them in the ToolResult so callers can
     decide what to do. This keeps one failing tool from crashing a scan.
+
+    input_text, when given, is written to the tool's standard input - used
+    by tools that read their targets from stdin (for example dnsx).
     """
     if not cmd_list:
         return ToolResult(False, "", "", None, "empty_command")
@@ -50,6 +54,7 @@ def run(cmd_list: list[str], timeout: int) -> ToolResult:
     try:
         proc = subprocess.run(
             cmd_list,
+            input=input_text,
             capture_output=True,
             text=True,
             timeout=timeout,

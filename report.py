@@ -91,15 +91,162 @@ def _findings_to_prompt(findings: list[dict], target: str,
     return "\n".join(lines)
 
 
-_REMEDIATION = {
-    "critical": "Patch or take the affected service offline immediately; "
-                "assume exposure and rotate any related credentials.",
-    "high": "Prioritise patching and disable default/weak credentials on "
-            "the affected services.",
-    "medium": "Schedule remediation; harden configuration and restrict "
-              "network exposure.",
-    "low": "Review and address as part of routine maintenance.",
+# Each tool belongs to one of the toolkit's three assessment areas. The
+# report uses this to choose remediation advice and section headings by
+# WHAT the finding is about, not merely by its severity.
+_CATEGORY = {
+    "nmap": "recon", "nuclei": "recon", "httpx": "recon",
+    "subfinder": "recon", "dnsx": "recon", "ffuf": "recon",
+    "hashcat": "credential", "john": "credential",
+    "name-that-hash": "credential", "credential": "credential",
+    "exiftool": "stego", "binwalk": "stego", "binwalk3": "stego",
+    "zsteg": "stego", "steghide": "stego", "stegseek": "stego",
+    "stego": "stego",
 }
+
+_CATEGORY_LABEL = {
+    "recon": "Reconnaissance",
+    "credential": "Credential recovery",
+    "stego": "Steganography",
+    "general": "Other",
+}
+
+# Order sections consistently, regardless of which findings exist.
+_CATEGORY_ORDER = ("recon", "credential", "stego", "general")
+
+
+def _category(tool: str) -> str:
+    return _CATEGORY.get((tool or "").lower(), "general")
+
+
+# Remediation is chosen by category: a hidden-file finding should never be
+# told to "patch the service", and a cracked hash should never be told to
+# "close a port". Each line is phrased as a defensive action.
+_REMEDIATION_BY_CATEGORY = {
+    "recon": "Patch or update the exposed services, and close any ports that "
+             "do not need to be reachable from where the scan ran.",
+    "credential": "Enforce strong, unique passwords and a slow password hash "
+                  "(bcrypt or argon2); a secret recovered from a wordlist was "
+                  "weak enough for a dictionary attack.",
+    "stego": "Treat the inspected file as carrying hidden or sensitive data: "
+             "do not trust or redistribute it, strip metadata before sharing, "
+             "and review how it entered your environment.",
+    "general": "Review the findings below, starting with the highest severity.",
+}
+
+
+# Why each tool is run - the security-research motive a reader should take
+# away even when a finding's exact name is not in the specific map below.
+_TOOL_PURPOSE = {
+    "nmap": "nmap maps a host's open ports and the service behind each one. "
+            "Open ports are an attacker's first foothold, so knowing exactly "
+            "what is reachable is the starting point of any assessment.",
+    "nuclei": "nuclei runs a large library of community checks for known "
+              "CVEs, misconfigurations and exposures, so public, already-known "
+              "weaknesses are caught quickly.",
+    "httpx": "httpx confirms which hosts are actually serving web content, so "
+             "later testing focuses on live targets instead of dead names.",
+    "subfinder": "subfinder enumerates subdomains. Forgotten or staging "
+                 "subdomains often run older, less-guarded services and widen "
+                 "the real attack surface.",
+    "dnsx": "dnsx resolves discovered names to IP addresses, turning a list of "
+            "hostnames into confirmed, scannable targets.",
+    "ffuf": "ffuf brute-forces web paths to find admin panels, backups and "
+            "endpoints that are not linked from the site - common sources of "
+            "accidental exposure.",
+    "name-that-hash": "name-that-hash identifies a hash's algorithm. The type "
+                      "decides which cracking mode can test the password, so "
+                      "it is the first step of any credential audit.",
+    "hashcat": "hashcat tests password hashes against a wordlist to measure "
+               "how guessable they are, so weak credentials are found and "
+               "replaced before an attacker finds them.",
+    "john": "John the Ripper tests password hashes against a wordlist to "
+            "measure how guessable they are, so weak credentials are found "
+            "and replaced before an attacker finds them.",
+    "exiftool": "exiftool reads a file's embedded metadata, which can leak "
+                "camera, software, timestamps, author or GPS location that "
+                "the sender never meant to share.",
+    "binwalk": "binwalk scans a file for other files hidden inside it. "
+               "Embedded archives or executables are a classic way to smuggle "
+               "data past a casual look.",
+    "binwalk3": "binwalk scans a file for other files hidden inside it. "
+                "Embedded archives or executables are a classic way to smuggle "
+                "data past a casual look.",
+    "zsteg": "zsteg inspects the low bits of PNG and BMP images, where "
+             "steganography tools commonly hide a payload.",
+    "steghide": "steghide hides and extracts data inside images and audio. "
+                "Running it checks whether a file is secretly carrying a "
+                "payload.",
+    "stegseek": "stegseek brute-forces a steghide passphrase from a wordlist, "
+                "showing how easily hidden data could be uncovered if the "
+                "passphrase is weak.",
+}
+
+
+# Plain-language explanation for a specific finding: what it is, why it
+# matters, and what to do. Matched first by the start of the finding name
+# (names like "open port: http" vary), then falling back to the tool's
+# purpose above, so every finding the toolkit can emit gets an explanation.
+_EXPLAIN_PREFIX = [
+    ("open port:",
+     "A network service is reachable on this port. Each open port is a way in, "
+     "so confirm the service is needed, patched and firewalled. Port scanning "
+     "exists to map exactly what a host exposes."),
+    ("path found:",
+     "A web path responded that may not be linked anywhere public, such as an "
+     "admin page or a backup. Review it and remove or protect anything that "
+     "should not be reachable. Content discovery finds these hidden endpoints."),
+    ("live web host",
+     "A reachable web service was confirmed here. Live hosts are the real "
+     "targets of web testing, which is why they are mapped before anything "
+     "deeper is attempted."),
+    ("subdomain found",
+     "A subdomain of the target was discovered. Lesser-known subdomains often "
+     "run older, weaker services, so they are enumerated to reveal the full "
+     "attack surface."),
+    ("resolved",
+     "A hostname was resolved to an IP address, confirming it is live and "
+     "pointing somewhere real so it can be scanned."),
+    ("most likely type:",
+     "The hash's algorithm was identified. Knowing the type is the first step "
+     "of a credential audit: it decides which cracking mode can test whether "
+     "the password is weak."),
+    ("weak password",
+     "The password hash was cracked using a common wordlist, which means the "
+     "password was weak and guessable. Enforce strong, unique passwords and a "
+     "slow hash. Cracking exists to find weak credentials before an attacker "
+     "does."),
+    ("weak passphrase",
+     "The file's hidden data was unlocked with a passphrase guessed from a "
+     "wordlist, so the passphrase was weak. Use a long, random passphrase. "
+     "This check shows how easily hidden data could be uncovered."),
+    ("metadata extracted",
+     "The file's embedded metadata was read. It can reveal camera, software, "
+     "timestamps, author or GPS location. Strip metadata before sharing files "
+     "publicly."),
+    ("embedded data",
+     "Another file appears to be hidden inside this one. Extract and inspect "
+     "it, and treat the carrier file as untrusted until you know what it "
+     "holds."),
+    ("extracted with password",
+     "Hidden data was recovered from the file using a known password, "
+     "confirming it carries a steghide payload. This verifies the file is a "
+     "steganography carrier."),
+    ("possible hidden data",
+     "Low-bit analysis found patterns that may be hidden data in the image. "
+     "Review the extracted bytes to confirm whether a payload is present."),
+]
+
+
+def _explain(name: str, tool: str = "") -> str:
+    """Plain-language explanation for a finding, for a non-expert reader."""
+    n = (name or "").lower()
+    for key, text in _EXPLAIN_PREFIX:
+        if n.startswith(key):
+            return text
+    # No specific match (e.g. a nuclei vuln name, or a "no data"/"skipped"
+    # row) - explain why the tool is run so the motive is still clear.
+    return _TOOL_PURPOSE.get((tool or "").lower(), "")
 
 
 def _rule_based_summary(findings: list[dict]) -> str:
@@ -134,10 +281,6 @@ def _rule_based_summary(findings: list[dict]) -> str:
             lines.append(f"- …and {len(priorities) - 15} more high/critical "
                          "items (see the findings table).")
         lines.append("")
-        # one remediation line per severity actually present
-        tips = [_REMEDIATION[s] for s in ("critical", "high")
-                if any(g["severity"] == s for g in priorities)]
-        lines.append("**Remediation:** " + " ".join(tips))
     else:
         lines.append("No high or critical issues were recorded.")
 
@@ -145,6 +288,15 @@ def _rule_based_summary(findings: list[dict]) -> str:
         kinds = ", ".join(dict.fromkeys(g["name"] for g in notable[:6]))
         lines += ["", f"**Also noted (medium/low):** {kinds}"
                   + (" …" if len(notable) > 6 else "") + "."]
+
+    # Remediation covers every category present among the actionable
+    # findings (not just high/critical), chosen by WHAT the finding is -
+    # so a weak password or a hidden-file finding still gets fitting advice.
+    actionable = priorities + notable
+    if actionable:
+        cats = dict.fromkeys(_category(g["tool"]) for g in actionable)
+        tips = [_REMEDIATION_BY_CATEGORY[c] for c in cats]
+        lines += ["", "**Remediation:** " + " ".join(tips)]
 
     return "\n".join(lines)
 
@@ -226,19 +378,24 @@ def _clean_detail(text: str) -> str:
     if text.startswith("{") or text.startswith("["):
         # older JSON-style detail -> keep it short and unbraced
         text = text.strip("{}[]").replace('"', "").replace(",", ", ")
-    return text[:160]
+    return text[:400]
 
 
 def _group(findings: list[dict]) -> list[dict]:
-    """Deduplicate findings by (severity, tool, name), counting repeats and
-    collecting the hosts/ports they hit. Sorted most-severe first."""
+    """Deduplicate findings by (severity, tool, name, detail), counting
+    repeats and collecting the hosts/ports they hit. The detail is part of
+    the key so findings that share a name but carry distinct content - such
+    as several recovered passwords or several resolved hosts - stay as
+    separate rows instead of collapsing into one. Sorted most-severe first.
+    """
     groups: dict[tuple, dict] = {}
     for f in findings:
         sev = (f.get("severity") or "info").lower()
-        key = (sev, f.get("tool", ""), f.get("name", ""))
+        detail = _clean_detail(f.get("detail", ""))
+        key = (sev, f.get("tool", ""), f.get("name", ""), detail)
         g = groups.setdefault(key, {
             "severity": sev, "tool": f.get("tool", ""),
-            "name": f.get("name", ""), "detail": _clean_detail(f.get("detail", "")),
+            "name": f.get("name", ""), "detail": detail,
             "count": 0, "locations": set()})
         g["count"] += 1
         loc = f.get("host", "")
@@ -246,8 +403,6 @@ def _group(findings: list[dict]) -> list[dict]:
             loc = f"{loc}:{f.get('port')}" if loc else str(f.get("port"))
         if loc:
             g["locations"].add(loc)
-        if not g["detail"]:
-            g["detail"] = _clean_detail(f.get("detail", ""))
     out = list(groups.values())
     out.sort(key=lambda d: _SEV_ORDER.get(d["severity"], 9))
     return out
@@ -282,22 +437,41 @@ def _markdown(session: dict, findings: list[dict], summary: str, src: str) -> st
         "",
         "## Key findings",
         "",
-        "| Severity | Finding | Tool | Where | Detail |",
-        "|---|---|---|---|---|",
     ]
-    for g in actionable:
-        loc = ", ".join(sorted(g["locations"]))[:40]
-        cnt = f" (x{g['count']})" if g["count"] > 1 else ""
-        name = (g["name"] + cnt).replace("|", "\\|")
-        detail = g["detail"].replace("|", "\\|").replace("\n", " ")
-        out.append(f"| {g['severity']} | {name} | {g['tool']} | {loc} | {detail} |")
-    if not actionable:
-        out.append("| info | No issues above info severity | | | |")
+
+    def _md_cell(text: str) -> str:
+        return (text or "").replace("|", "\\|").replace("\n", " ")
+
+    if actionable:
+        # One table per assessment area, so the report reads as sections.
+        for cat in _CATEGORY_ORDER:
+            rows = [g for g in actionable if _category(g["tool"]) == cat]
+            if not rows:
+                continue
+            out += [f"### {_CATEGORY_LABEL[cat]}", "",
+                    "| Severity | Finding | Tool | Where | Detail | What it means |",
+                    "|---|---|---|---|---|---|"]
+            for g in rows:
+                loc = ", ".join(sorted(g["locations"]))[:40]
+                cnt = f" (x{g['count']})" if g["count"] > 1 else ""
+                name = _md_cell(g["name"] + cnt)
+                detail = _md_cell(g["detail"])
+                means = _md_cell(_explain(g["name"], g["tool"]))
+                out.append(f"| {g['severity']} | {name} | {g['tool']} | "
+                           f"{loc} | {detail} | {means} |")
+            out.append("")
+    else:
+        out += ["No issues above info severity were recorded.", ""]
+
     if info:
-        out += ["", f"## Informational ({sum(g['count'] for g in info)})", ""]
+        out += [f"## Informational ({sum(g['count'] for g in info)})", ""]
         for g in info:
             cnt = f" (x{g['count']})" if g["count"] > 1 else ""
-            out.append(f"- {g['name']}{cnt} ({g['tool']})")
+            loc = ", ".join(sorted(g["locations"]))[:40]
+            where = f" — {loc}" if loc else ""
+            detail = _md_cell(g["detail"])
+            extra = f" — {detail}" if detail else ""
+            out.append(f"- **{g['name']}{cnt}** ({g['tool']}){where}{extra}")
     out.append("")
     return "\n".join(out)
 
@@ -342,26 +516,44 @@ def _html(session: dict, findings: list[dict], summary: str, src: str) -> str:
                 f"<td class='tool'>{html.escape(g['tool'])}</td>"
                 f"<td class='loc'>{html.escape(loc)}</td>"
                 f"<td class='detail'>{html.escape(g['detail'])}</td>"
+                f"<td class='explain'>{html.escape(_explain(g['name'], g['tool']))}</td>"
                 "</tr>")
         return "".join(r)
+
+    def _section(cat, rows):
+        head = ("<thead><tr><th>Severity</th><th>Finding</th><th>Tool</th>"
+                "<th>Where</th><th>Detail</th><th>What it means</th></tr></thead>")
+        return (f"<h3 class='cat'>{html.escape(_CATEGORY_LABEL[cat])} "
+                f"<span class='catn'>({sum(g['count'] for g in rows)})</span></h3>"
+                f"<table>{head}<tbody>{_rows(rows)}</tbody></table>")
+
+    # Group the actionable findings into one table per assessment area.
+    if actionable:
+        sections = []
+        for cat in _CATEGORY_ORDER:
+            rows = [g for g in actionable if _category(g["tool"]) == cat]
+            if rows:
+                sections.append(_section(cat, rows))
+        actionable_html = "".join(sections)
+    else:
+        actionable_html = "<p class='none'>No issues above info severity.</p>"
 
     info_block = ""
     if info:
         info_rows = "".join(
-            f"<li>{html.escape(g['name'])}"
+            f"<li><b>{html.escape(g['name'])}</b>"
             + (f" <span class='count'>x{g['count']}</span>" if g["count"] > 1 else "")
-            + f" <span class='tool'>({html.escape(g['tool'])})</span></li>"
+            + f" <span class='tool'>({html.escape(g['tool'])})</span>"
+            + (f" <span class='loc'>— {html.escape(', '.join(sorted(g['locations']))[:60])}</span>"
+               if g["locations"] else "")
+            + (f"<br><span class='detail'>{html.escape(g['detail'])}</span>"
+               if g["detail"] else "")
+            + "</li>"
             for g in info)
         info_block = (
             f"<details><summary>Informational findings "
             f"({sum(g['count'] for g in info)})</summary>"
             f"<ul class='info-list'>{info_rows}</ul></details>")
-
-    actionable_html = (f"<table><thead><tr><th>Severity</th><th>Finding</th>"
-                       f"<th>Tool</th><th>Where</th><th>Detail</th></tr></thead>"
-                       f"<tbody>{_rows(actionable)}</tbody></table>"
-                       if actionable else
-                       "<p class='none'>No issues above info severity.</p>")
 
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Security Assessment Report</title>
@@ -391,7 +583,12 @@ def _html(session: dict, findings: list[dict], summary: str, src: str) -> str:
    padding:.5rem .6rem}}
  td{{border-bottom:1px solid #eef0f2;padding:.5rem .6rem;vertical-align:top}}
  td.name{{font-weight:600}} td.tool,td.loc,td.detail{{color:#5f6368}}
- td.detail{{font-family:ui-monospace,monospace;font-size:.8rem;word-break:break-word}}
+ td.detail{{font-family:ui-monospace,monospace;font-size:.8rem;word-break:break-word;max-width:16rem}}
+ td.explain{{color:#3c4043;font-size:.82rem;max-width:20rem}}
+ h3.cat{{font-size:.95rem;margin:1.25rem 0 .4rem;color:#202124;
+   border-left:3px solid #1a73e8;padding-left:.5rem}}
+ h3.cat:first-child{{margin-top:0}}
+ .catn{{color:#5f6368;font-weight:400;font-size:.8rem}}
  .count{{color:#b00020;font-weight:700;font-size:.8rem}}
  .summary table{{margin:.5rem 0}} .summary th{{border-bottom:2px solid #e3e6ea}}
  .summary h1,.summary h2,.summary h3{{font-size:1rem;margin:.6rem 0 .3rem}}

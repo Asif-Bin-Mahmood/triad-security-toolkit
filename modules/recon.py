@@ -114,13 +114,20 @@ def resolve(hosts, timeout, con, sid) -> str:
         return ""
     if not tool_available("dnsx"):
         return "dnsx not installed — skipped."
-    r = run(["dnsx", "-silent", "-a", "-resp", "-j"], timeout)
-    if not r.ok:
+    # dnsx reads the hostnames to resolve from standard input, so the
+    # discovered hosts must be piped in; without this it resolves nothing.
+    r = run(["dnsx", "-silent", "-a", "-resp", "-j"], timeout,
+            input_text="\n".join(hosts) + "\n")
+    if not r.ok and not r.stdout:
         return f"dnsx could not run ({r.reason or 'error'})."
     n = 0
     for row in _iter_jsonl(r.stdout):
         host = _first(row, "host", "name")
-        add_finding(con, sid, "dnsx", host, "", "resolved", "info", "")
+        ips = row.get("a") or []
+        if isinstance(ips, str):
+            ips = [ips]
+        detail = "resolves to " + ", ".join(ips) if ips else ""
+        add_finding(con, sid, "dnsx", host, "", "resolved", "info", detail)
         n += 1
     return f"dnsx: resolved {n} host(s)."
 
@@ -260,7 +267,8 @@ RECON_TOOLS = {
     "ffuf":      "Web content discovery (http://<target>/FUZZ)",
     "nuclei":    "Known-vulnerability templates",
     "subfinder": "Passive subdomain enumeration (domains only)",
-    "httpx":     "Probe for live web hosts (domains only)",
+    "dnsx":      "Resolve a host to its IP address(es) (domains only)",
+    "httpx":     "Probe for live web hosts (works on an IP or a host)",
 }
 
 
@@ -280,6 +288,9 @@ def run_single(tool: str, target: str, cfg: dict, con, sid) -> str:
     if tool == "subfinder":
         _, note = subdomains(target, default_t, con, sid)
         return note
+    if tool == "dnsx":
+        # Standalone: resolve the single target host to its A record(s).
+        return resolve([target], default_t, con, sid) or "dnsx: nothing to resolve."
     if tool == "httpx":
         return web_probe(target, default_t, con, sid)
     return f"unknown tool: {tool}"
@@ -308,7 +319,9 @@ def run_all(target, cfg, con, sid) -> list[str]:
         notes.append(web_probe(target, default_t, con, sid))
     else:
         notes.append("Target is an IP — skipping subdomain/DNS tools "
-                     "(subfinder, dnsx, httpx).")
+                     "(subfinder, dnsx).")
+        # httpx still applies to an IP: probe it for a live web service.
+        notes.append(web_probe(target, default_t, con, sid))
 
     notes.append(nmap_scan(target, timeouts.get("nmap", 600), con, sid))
 

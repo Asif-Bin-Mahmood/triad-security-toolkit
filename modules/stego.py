@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from runner import run, tool_available
 from db import add_finding
@@ -41,13 +42,28 @@ def exif(path, timeout, con, sid):
         meta = data[0] if isinstance(data, list) and data else {}
     except (json.JSONDecodeError, IndexError):
         meta = {}
-    # Flag location/author metadata specifically; keep the rest as detail.
-    interesting = {k: v for k, v in meta.items()
-                   if any(s in k.lower() for s in
-                          ("gps", "location", "author", "creator", "comment"))}
-    sev = "low" if interesting else "info"
+    # Pull the fields a reviewer actually cares about and store them as a
+    # readable "key=value" list. A raw JSON dump of every tag pushed the
+    # useful fields (camera, timestamps, GPS, author) past the report's
+    # character cap, so they were cut off and the reader saw only noise.
+    KEYS = ("Make", "Model", "DateTimeOriginal", "CreateDate", "ModifyDate",
+            "GPSPosition", "GPSLatitude", "GPSLongitude", "Artist", "Author",
+            "Creator", "Copyright", "Software", "Comment", "UserComment")
+    picked = {k: meta[k] for k in KEYS if meta.get(k) not in ("", None)}
+    if picked:
+        # Location/author/comment fields are the privacy-sensitive ones.
+        sev = "low" if any(s in k.lower() for k in picked
+                           for s in ("gps", "author", "creator",
+                                     "comment")) else "info"
+        detail = "; ".join(f"{k}={picked[k]}" for k in list(picked)[:12])[:800]
+    else:
+        # Avoid dumping file-system noise (name, size, permissions) when the
+        # file carries no camera, timestamp, GPS or author metadata.
+        sev = "info"
+        detail = ("no notable metadata (camera, timestamps, GPS or author) "
+                  "present; only basic file information")
     add_finding(con, sid, "exiftool", path, "", "metadata extracted", sev,
-                json.dumps(interesting or meta)[:1000])
+                detail)
 
 
 def binwalk(path, timeout, con, sid):
@@ -61,13 +77,18 @@ def binwalk(path, timeout, con, sid):
         add_finding(con, sid, cmd, path, "", "binwalk: nothing/err",
                     "info", r.reason or r.stderr)
         return
-    # Any "extracted" lines indicate embedded files.
-    embedded = [l for l in r.stdout.splitlines()
+    # binwalk's signature table lists one offset per embedded file; its data
+    # rows start with a decimal offset. Keep those rows as the detail and
+    # drop the table header, so the report shows what was found, not noise.
+    embedded = [l.strip() for l in r.stdout.splitlines()
                 if l.strip() and l.strip()[0].isdigit()]
-    sev = "low" if embedded else "info"
+    if embedded:
+        detail = f"{len(embedded)} embedded item(s): " + " | ".join(embedded)[:700]
+    else:
+        detail = "no embedded files or signatures detected"
     add_finding(con, sid, cmd, path, "",
                 "embedded data" if embedded else "no embedded data",
-                sev, r.stdout[:1000])
+                "low" if embedded else "info", detail)
 
 
 def zsteg(path, timeout, con, sid):
@@ -76,11 +97,47 @@ def zsteg(path, timeout, con, sid):
                     "info", "zsteg not installed (PNG/BMP only)")
         return
     r = run(["zsteg", "-a", path], timeout)
-    hits = [l for l in r.stdout.splitlines() if l.strip()]
-    sev = "low" if hits else "info"
+    # zsteg -a probes many bit/channel orderings and prints a speculative
+    # match for most of them, so treating every line as a hit flags clean
+    # images. Keep only lines that recovered a readable ASCII string of a
+    # reasonable length - that is what an actual hidden text payload looks
+    # like. (zsteg's "file:" guesses are almost always noise, so binwalk
+    # handles embedded files instead.)
+    # zsteg -a probes dozens of bit/channel orderings and prints a match for
+    # most of them, including speculative "repeated N times" style noise.
+    # Score each recovered text by how many real letters it holds and keep
+    # the strongest hit, so an actual hidden message is reported cleanly and
+    # a clean image is not flagged.
+    best = None  # (letter_count, line)
+    for line in r.stdout.splitlines():
+        m = re.search(r'\btext:\s*"(.+?)"\s*$', line.strip())
+        if not m:
+            continue
+        value = m.group(1)
+        total = len(value)
+        letters = sum(c.isascii() and c.isalpha() for c in value)
+        wordish = sum(c.isalnum() or c.isspace() for c in value)
+        # Real hidden text reads like a natural-language message: mostly
+        # letters/digits/spaces, with real word breaks (spaces). zsteg's false
+        # positives on ordinary images are symbol-heavy noise or a letter
+        # pattern repeated with no spaces - both are rejected, so a clean
+        # image is not flagged. (A space-free payload would need a manual
+        # zsteg run; the automated sweep favours no false alarms.)
+        looks_real = (total >= 12 and letters >= 12
+                      and wordish >= 0.9 * total and " " in value)
+        if looks_real and (best is None or letters > best[0]):
+            best = (letters, line.strip()[:200])
+    hits = [best[1]] if best else []
+    if hits:
+        detail = hits[0]
+    elif r.ok:
+        detail = "no readable hidden data found in the image's low bits"
+    else:
+        # zsteg reads PNG/BMP only; on any other type it exits with an error.
+        detail = "not analysed - zsteg supports PNG and BMP images only"
     add_finding(con, sid, "zsteg", path, "",
                 "possible hidden data" if hits else "no hidden data",
-                sev, r.stdout[:1000] if r.stdout else (r.reason or ""))
+                "low" if hits else "info", detail)
 
 
 def steghide_check(path, timeout, con, sid, password: str | None = None,
@@ -93,10 +150,23 @@ def steghide_check(path, timeout, con, sid, password: str | None = None,
         r = run(["steghide", "extract", "-sf", path, "-p", password,
                  "-xf", out, "-f"], timeout)
         ok = os.path.exists(out) and os.path.getsize(out) >= 0 and r.ok
+        # Read the recovered payload back from the output file so the report
+        # shows what was actually hidden, not just steghide's status line.
+        # Extracting with a password you already supplied only confirms a
+        # payload exists, so this is low severity, not high.
+        preview = ""
+        if ok:
+            try:
+                with open(out, "rb") as fh:
+                    raw = fh.read(300)
+                preview = raw.decode("utf-8", "replace").strip()
+            except OSError:
+                preview = ""
         add_finding(con, sid, "steghide", path, "",
                     "extracted with password" if ok else "steghide: no data",
-                    "high" if ok else "info",
-                    (r.reason or (r.stderr + r.stdout))[:500])
+                    "low" if ok else "info",
+                    (f"recovered {os.path.getsize(out)} bytes: {preview}"
+                     if ok else (r.reason or (r.stderr + r.stdout))[:500]))
         return
     if wordlist and os.path.exists(wordlist) and tool_available("stegseek"):
         out = path + ".stegseek.out"
@@ -109,9 +179,22 @@ def steghide_check(path, timeout, con, sid, password: str | None = None,
                 timeout)
         combined = (r.stdout or "") + (r.stderr or "")
         ok = "Found passphrase" in combined or os.path.exists(out)
+        # A passphrase recovered from a wordlist means it was weak and
+        # guessable - a genuine finding, so medium severity. Read the
+        # recovered payload back so the report shows the hidden content.
+        preview = ""
+        if ok and os.path.exists(out):
+            try:
+                with open(out, "rb") as fh:
+                    raw = fh.read(300)
+                preview = raw.decode("utf-8", "replace").strip()
+            except OSError:
+                preview = ""
         add_finding(con, sid, "stegseek", path, "",
-                    "passphrase/data found" if ok else "stegseek: no data",
-                    "high" if ok else "info", combined[:500] or r.reason)
+                    "weak passphrase - data recovered" if ok else "stegseek: no data",
+                    "medium" if ok else "info",
+                    (f"recovered: {preview}" if preview
+                     else combined[:500] or r.reason))
         return
     add_finding(con, sid, "steghide", path, "", "steghide/stegseek skipped",
                 "info", "no password and no usable wordlist, or not installed")

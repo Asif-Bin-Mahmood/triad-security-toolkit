@@ -82,13 +82,15 @@ def _severity_summary(con, sid: int) -> str:
 def _print_findings(con, sid: int) -> None:
     rows = db.get_findings(con, sid)
     table = Table(title=f"Findings ({len(rows)})")
-    for col in ("Severity", "Tool", "Host", "Port", "Finding"):
+    for col in ("Severity", "Tool", "Host", "Port", "Finding", "Detail"):
         table.add_column(col)
+    table.columns[-1].overflow = "fold"
+    table.columns[-1].max_width = 48
     for f in sorted(rows, key=lambda r: _SEV_RANK.get((r.get("severity") or "info"), 5)):
         sev = f.get("severity", "") or "info"
         table.add_row(f"[{_SEV_STYLE.get(sev,'')}]{sev}[/]", f.get("tool", ""),
                       f.get("host", ""), str(f.get("port", "")),
-                      f.get("name", ""))
+                      f.get("name", ""), f.get("detail", "") or "")
     console.print(table)
     console.print(_severity_summary(con, sid))
 
@@ -262,6 +264,75 @@ def _show_notes(notes) -> None:
         console.print(f"  {mark} {n}")
 
 
+# Recon / full assessment can return hundreds of rows (subdomains, ports,
+# paths), so those modules write a report instead of flooding the terminal.
+# What the terminal still shows is this one-line overview of the surface.
+_SURFACE_LABEL = {
+    "subfinder": "subdomains",
+    "dnsx": "resolved",
+    "httpx": "live hosts",
+    "nmap": "open ports",
+    "ffuf": "paths",
+    "nuclei": "vulns",
+}
+_SURFACE_ORDER = ["subfinder", "dnsx", "httpx", "nmap", "ffuf", "nuclei"]
+
+
+def _attack_surface_summary(con, sid) -> str | None:
+    """Condense a recon run into one line: counts per tool, worst first."""
+    from collections import Counter
+    findings = db.get_findings(con, sid)
+    if not findings:
+        return None
+    by_tool = Counter((f.get("tool") or "").lower() for f in findings)
+    parts: list[str] = []
+    for tool in _SURFACE_ORDER:
+        n = by_tool.get(tool, 0)
+        if not n:
+            continue
+        label = _SURFACE_LABEL[tool]
+        if tool == "nuclei":
+            sev = Counter(
+                (f.get("severity") or "").lower() for f in findings
+                if (f.get("tool") or "").lower() == "nuclei")
+            hi = sev.get("critical", 0) + sev.get("high", 0)
+            parts.append(f"{n} {label}" + (f" ({hi} high+)" if hi else ""))
+        else:
+            parts.append(f"{n} {label}")
+    for tool, n in by_tool.items():
+        if tool and tool not in _SURFACE_LABEL:
+            parts.append(f"{n} {tool}")
+    return " · ".join(parts) if parts else None
+
+
+def _print_surface(con, sid) -> None:
+    line = _attack_surface_summary(con, sid)
+    if line:
+        console.print(f"\n[bold cyan]Attack surface:[/bold cyan] {line}")
+    else:
+        console.print("\n[dim]Attack surface: nothing found.[/dim]")
+
+
+def _emit_recon(con, sid, cfg, mode: str | None = None,
+                interactive: bool = False) -> None:
+    """Deliver a recon/full run. Always print the one-line surface summary
+    to the terminal. Then, unless the caller forced a mode, only write a
+    report when there is something to report — an empty scan should not
+    leave a file the user opens just to find nothing."""
+    _print_surface(con, sid)
+    if mode is not None:          # caller/CLI asked for a specific mode
+        _emit(con, sid, cfg, mode, interactive=interactive)
+        return
+    total = sum(db.severity_counts(con, sid).values())
+    if total == 0:
+        console.print("[dim]Nothing found — no report generated.[/dim]")
+        sess = db.get_session(con, sid) or {}
+        tlog.log(f"{sess.get('module','?')} target={sess.get('target','?')} "
+                 f"output=none findings=0")
+        return
+    _emit(con, sid, cfg, "report", interactive=interactive)
+
+
 def _menu_recon(cfg, con) -> None:
     sel = _tool_menu("Reconnaissance", recon.RECON_TOOLS,
                      "Full recon (all applicable tools)")
@@ -276,7 +347,8 @@ def _menu_recon(cfg, con) -> None:
         if not ok:
             console.print(f"[yellow]⚠ {reason}[/yellow]")
             return
-    mode = _ask_output(cfg)
+    # Recon output is large, so it always goes to a report; the terminal
+    # shows only the run log + a one-line attack-surface overview.
     sid = db.new_session(con, target, f"recon:{sel}")
     label = "full recon" if sel == "all" else sel
     with console.status(f"[cyan]Running {label} on {target}...[/cyan]"):
@@ -285,7 +357,7 @@ def _menu_recon(cfg, con) -> None:
         else:
             notes = recon.run_single(sel, target, cfg, con, sid)
     _show_notes(notes)
-    _emit(con, sid, cfg, mode, interactive=True)
+    _emit_recon(con, sid, cfg, interactive=True)
 
 
 def _menu_credential(cfg, con) -> None:
@@ -351,13 +423,13 @@ def _menu_full(cfg, con) -> None:
     target = _ask_target(cfg)
     if not target:
         return
-    mode = _ask_output(cfg)
+    # Full assessment is the largest run, so it always writes a report.
     sid = db.new_session(con, target, "full")
     with console.status(f"[cyan]Assessing {target} — discovering and "
                         f"testing services...[/cyan]"):
         notes = recon.run_all(target, cfg, con, sid)
     _show_notes(notes)
-    _emit(con, sid, cfg, mode, interactive=True)
+    _emit_recon(con, sid, cfg, interactive=True)
 
 
 def _history(con) -> None:
@@ -458,7 +530,7 @@ def _menu_loop(config: str | None = None) -> None:
 @app.command(name="recon")
 def recon_cmd(
     target: str,
-    tool: str = typer.Option("all", help="all | nmap | ffuf | nuclei | subfinder | httpx"),
+    tool: str = typer.Option("all", help="all | nmap | ffuf | nuclei | subfinder | dnsx | httpx"),
     output: str = typer.Option(None, help="terminal | report | both"),
     config: str = typer.Option(None, "--config"),
 ):
@@ -479,7 +551,9 @@ def recon_cmd(
     else:
         notes = recon.run_single(tool, target, cfg, con, sid)
     _show_notes(notes)
-    _emit(con, sid, cfg, _resolve_output(cfg, output))
+    # Recon defaults to report-only-if-findings; --output still overrides.
+    _emit_recon(con, sid, cfg,
+                mode=_resolve_output(cfg, output) if output else None)
 
 
 @app.command(name="credential")

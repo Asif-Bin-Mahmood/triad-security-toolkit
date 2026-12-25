@@ -160,7 +160,9 @@ def test_credential_identifies_md5(con):
     # the top candidate carries a hashcat mode and a john format
     assert cands[0].get("hashcat") is not None
     rows = db.get_findings(con, sid)
-    assert any("possible type" in r["name"] for r in rows)
+    # only the single most-likely type is recorded, not every candidate
+    type_rows = [r for r in rows if "most likely type" in r["name"]]
+    assert len(type_rows) == 1
 
 
 def test_stegseek_found_passphrase_in_stderr(con, tmp_path, monkeypatch):
@@ -181,8 +183,9 @@ def test_stegseek_found_passphrase_in_stderr(con, tmp_path, monkeypatch):
     stego.steghide_check(str(img), 30, con, sid, password=None, wordlist=str(wl))
     rows = db.get_findings(con, sid)
     assert len(rows) == 1
-    assert rows[0]["severity"] == "high"
-    assert "found" in rows[0]["name"].lower()
+    # a passphrase guessed from a wordlist is a weak-secret finding (medium)
+    assert rows[0]["severity"] == "medium"
+    assert "recovered" in rows[0]["name"].lower()
 
 
 def test_stego_no_data_when_nothing_found(con, tmp_path, monkeypatch):
